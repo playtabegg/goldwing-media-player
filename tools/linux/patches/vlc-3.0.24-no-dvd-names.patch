@@ -1,0 +1,27 @@
+Changed for Goldwing Media Player on 23 December 2026. For VLC 3.0.24.
+
+Takes two dead options out of VLC's list, dvdnav-caching and dvdread-caching.
+VLC keeps them so that an old settings file does not make it complain, and does
+nothing with them. Goldwing carries no DVD part of VLC, and its engine is
+searched for their names. Without these two there is nothing to explain away.
+
+--- a/src/libvlc-module.c
++++ b/src/libvlc-module.c
+@@ -1,5 +1,8 @@
+ /*****************************************************************************
+  * libvlc-module.c: Options for the core (libvlc itself) module
++ * CHANGED for Goldwing Media Player on 23 December 2026: two old options are
++ * gone. They did nothing since VLC 2.0.0 and named the DVD parts of VLC, which
++ * are not in Goldwing.
+  *****************************************************************************
+  * Copyright (C) 1998-2009 VLC authors and VideoLAN
+  * $Id$
+@@ -1888,8 +1891,6 @@
+     add_obsolete_integer( "bd-caching" ) /* 2.0.0 */
+     add_obsolete_integer( "bluray-caching" ) /* 2.0.0 */
+     add_obsolete_integer( "cdda-caching" ) /* 2.0.0 */
+-    add_obsolete_integer( "dvdnav-caching" ) /* 2.0.0 */
+-    add_obsolete_integer( "dvdread-caching" ) /* 2.0.0 */
+     add_obsolete_integer( "vcd-caching" ) /* 2.0.0 */
+     add_integer( "network-caching", CLOCK_FREQ / 1000,
+                  NETWORK_CACHING_TEXT, NETWORK_CACHING_LONGTEXT, true )

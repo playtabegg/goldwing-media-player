@@ -7,6 +7,7 @@ screenshots. These are the cheap checks that stop that.
 
 from __future__ import annotations
 
+import struct
 import sys
 from pathlib import Path
 
@@ -14,6 +15,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
+
+import fetch_vlc  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -52,9 +55,8 @@ class TestTypefacesShip:
         """The two halves of this agreement live in different files."""
         destinations = {destination for _source, destination in build_exe.font_datas()}
         assert destinations == {build_exe.FONT_DEST}
-        assert build_exe.FONT_DEST.replace("/", "\\").endswith(
-            str(Path("wti_player") / "ui" / "fonts")
-        )
+        # Compared part by part: the separator is the machine's own.
+        assert Path(build_exe.FONT_DEST).parts[-3:] == ("wti_player", "ui", "fonts")
 
     def test_a_built_tree_actually_has_them(self):
         internal = REPO / "dist" / "Player" / "_internal" / "wti_player" / "ui" / "fonts"
@@ -205,12 +207,93 @@ class TestTheExclusionsActuallyExclude:
 
             pytest.skip("run: python tools/fetch_vlc.py")
 
-        # These two are stripped from the checkout by fetch_vlc.py, so they
+        # These are stripped from the checkout by fetch_vlc.py, so they
         # match nothing on purpose. Everything else must match a file.
-        already_gone = {"libdvdread_plugin.dll", "libdvdnav_plugin.dll"}
+        import fetch_vlc
+
+        already_gone = {"libdvdread_plugin.dll", "libdvdnav_plugin.dll", *fetch_vlc.REACH_OUT}
         missing = [
             name
             for name in sorted(build_exe.PLUGIN_EXCLUDES)
             if name not in already_gone and not any(root.rglob(name))
         ]
         assert missing == [], f"these exclusions match no file: {missing}"
+
+
+class TestTheFetchedRuntime:
+    def test_what_the_build_leaves_behind_for_safety_is_not_in_the_checkout_either(self, tmp_path) -> None:
+        import sys
+
+        sys.path.insert(0, "tools")
+        import build_exe
+        import fetch_vlc
+
+        gone = {"libdvdread_plugin.dll", "libdvdnav_plugin.dll", *fetch_vlc.REACH_OUT}
+        assert len(gone) == 6 and gone <= build_exe.PLUGIN_EXCLUDES
+        kept = {"libaccess_output_http_plugin.dll", "libfilesystem_plugin.dll"}
+        folder = tmp_path / "plugins" / "access"
+        folder.mkdir(parents=True)
+        for name in gone | kept:
+            (folder / name).write_bytes(b"x")
+        assert set(fetch_vlc.strip_descrambler(tmp_path)) == gone
+        assert {path.name for path in folder.iterdir()} == kept
+
+
+class TestTheReaderOfBluRays:
+    """Two bytes of one of VideoLAN's files are changed. See mend_the_blu_ray_reader."""
+
+    @pytest.fixture
+    def reader(self, monkeypatch, tmp_path) -> Path:
+        """A small program file with the function in it and a signature at its end."""
+        code = b"before" + fetch_vlc._SET_RATE + b"after!"
+        header = bytearray(0x200)
+        struct.pack_into("<I", header, 0x3C, 0x80)
+        signed = len(header) + len(code)
+        struct.pack_into("<II", header, 0x80 + 24 + 144, signed, 16)
+        path = tmp_path / fetch_vlc.BLU_RAY_READER
+        path.parent.mkdir(parents=True)
+        path.write_bytes(bytes(header) + code + b"the signature is")
+        monkeypatch.setattr(fetch_vlc, "READER_AS_IT_CAME", fetch_vlc._sha256(path))
+        return path
+
+    def test_two_bytes_go_and_the_signature_with_them(self, reader, monkeypatch, tmp_path) -> None:
+        was = reader.read_bytes()
+        monkeypatch.setattr(fetch_vlc, "_sha256", lambda path: {
+            was: fetch_vlc.READER_AS_IT_CAME}.get(path.read_bytes(), fetch_vlc.READER_MENDED))
+        assert fetch_vlc.mend_the_blu_ray_reader(tmp_path) is True
+        now = reader.read_bytes()
+        changed = [n for n, (a, b) in enumerate(zip(was, now, strict=False)) if a != b]
+        jump = was.index(b"\x75\x27")
+        # The signature's place in the header, the checksum, and the jump.
+        assert {n for n in changed if n >= 0x200} == {jump, jump + 1}
+        assert now[jump:jump + 2] == b"\x90\x90"
+        assert len(now) == len(was) - 16
+        assert struct.unpack_from("<II", now, 0x80 + 24 + 144) == (0, 0)
+        # Asked again, it leaves the file as it is.
+        assert fetch_vlc.mend_the_blu_ray_reader(tmp_path) is False
+        assert reader.read_bytes() == now
+
+    def test_another_file_is_not_touched(self, reader, tmp_path) -> None:
+        # A newer libbluray may not need it, or need it somewhere else.
+        reader.write_bytes(reader.read_bytes() + b"!")
+        was = reader.read_bytes()
+        with pytest.raises(SystemExit, match="find out first"):
+            fetch_vlc.mend_the_blu_ray_reader(tmp_path)
+        assert reader.read_bytes() == was
+
+    def test_the_one_in_this_checkout_is_mended(self) -> None:
+        path = fetch_vlc.TARGET / fetch_vlc.BLU_RAY_READER
+        if not path.is_file():
+            pytest.skip("run: python tools/fetch_vlc.py")
+        inside = path.read_bytes()
+        assert fetch_vlc._sha256(path) == fetch_vlc.READER_MENDED
+        assert fetch_vlc._SET_RATE not in inside
+        assert inside.count(fetch_vlc._SET_RATE.replace(b"\x75\x27", b"\x90\x90")) == 1
+        assert b"libbluray version 1.4.1" in inside
+
+    def test_the_notice_says_so(self) -> None:
+        import licence_notice
+
+        text = " ".join(licence_notice.notice().split())
+        assert "We changed two bytes of one of its files, liblibbluray_plugin.dll," in text
+        assert "in mend_the_blu_ray_reader" in text and "it is not modified" not in text

@@ -116,6 +116,18 @@ class TestTheBuildCannotShipADescrambler:
         assert "libdvdread_plugin.dll" in build_exe.PLUGIN_EXCLUDES
         assert "libdvdnav_plugin.dll" in build_exe.PLUGIN_EXCLUDES
 
+    @pytest.mark.parametrize("words", [b"cracking disc key", b"libdvdcss.dll"])
+    def test_a_breaker_under_any_name_stops_the_build(self, tmp_path, words) -> None:
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+        import win_parts
+
+        (tmp_path / "libwav_plugin.dll").write_bytes(b"MZ" + words)
+        _carried, wrong = win_parts.look_through(tmp_path)
+        assert any("inside, and no licence for" in line for line in wrong)
+
     def test_a_built_tree_has_no_dvd_plugin_in_it(self) -> None:
         from pathlib import Path
 

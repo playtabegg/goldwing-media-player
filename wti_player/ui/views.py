@@ -13,12 +13,16 @@ further down.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 
-from PyQt6.QtCore import QModelIndex, QRect, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QModelIndex, QObject, QRect, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QPalette
 from PyQt6.QtWidgets import (
+    QAbstractButton,
+    QApplication,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -27,6 +31,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStyledItemDelegate,
     QTreeWidget,
@@ -35,10 +40,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import shelf, strings
+from .. import repairs, shelf, strings
+from ..litter import without_litter
 from ..optical import edition as disc_edition
+from ..optical import linux_game, mac_game
 from ..optical.identify import DiscProfile
-from . import artwork, icons, theme
+from . import artwork, icons, reach, sharp, theme
 from .transport import IconButton
 
 #: Item data slots on a title row. The delegate reads these; nothing else does.
@@ -65,6 +72,108 @@ def rule() -> QFrame:
     return line
 
 
+class _ReturnOpens(QObject):
+    """Return opens the chosen row, as it does on Windows.
+
+    Qt leaves Return alone in a list on a Mac, because in Finder it renames.
+    Nothing here can be renamed, and a list a keyboard can move through and
+    not choose from is half a list.
+    """
+
+    def __init__(self, view: QListWidget | QTreeWidget) -> None:
+        super().__init__(view)
+        self._view = view
+        view.installEventFilter(self)
+
+    def eventFilter(self, _watched, event) -> bool:
+        if event.type() != QEvent.Type.KeyPress or event.key() not in (
+            Qt.Key.Key_Return, Qt.Key.Key_Enter,
+        ):
+            return False
+        item = self._view.currentItem()
+        if item is None or not item.isSelected():
+            return False
+        if isinstance(self._view, QTreeWidget):
+            self._view.itemActivated.emit(item, 0)
+        else:
+            self._view.itemActivated.emit(item)
+        return True
+
+
+def return_opens(view: QListWidget | QTreeWidget) -> None:
+    if sys.platform == "darwin":
+        _ReturnOpens(view)
+
+
+class _Sheet(QWidget):
+    """What a page is laid out on, inside its scroller."""
+
+    def heightForWidth(self, width: int) -> int:
+        # The least the page can do with, and not what it would like. A list
+        # gives up rows of its own before the whole page starts to scroll.
+        layout = self.layout()
+        return layout.minimumHeightForWidth(width) if layout is not None else -1
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.LayoutRequest:
+            # A scroller does not pass on that its page needs more room, or
+            # less, and the window would go on keeping to the old answer.
+            scroller = self.parentWidget().parentWidget()
+            if scroller is not None:
+                scroller.updateGeometry()
+        return super().event(event)
+
+
+class _Scroller(QScrollArea):
+    """A page that scrolls on a screen too short for it, and is otherwise not there.
+
+    A window cannot be smaller than the tallest page in it. Without this, one
+    page that needs 520 points put the controls under every other page off the
+    bottom of a small screen, and a long shelf did it on a large one.
+    """
+
+    def __init__(self, page: QWidget) -> None:
+        super().__init__(page)
+        self.setObjectName("scroller")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Tab goes to what is on the page, and never to the page itself.
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setStyleSheet("#scroller, #sheet { background: transparent; }")
+        self.sheet = _Sheet()
+        self.sheet.setObjectName("sheet")
+        self.setWidget(self.sheet)
+
+    def minimumSizeHint(self) -> QSize:
+        bar = self.verticalScrollBar()
+        room = bar.sizeHint().width() if bar is not None else 0
+        return QSize(self.sheet.minimumSizeHint().width() + room, 160)
+
+    def sizeHint(self) -> QSize:
+        return self.sheet.sizeHint()
+
+    def keyPressEvent(self, event) -> None:
+        # The arrows and the page keys mean the film. They scroll only a page
+        # that has somewhere to scroll to.
+        bar = self.verticalScrollBar()
+        if bar is None or not bar.maximum():
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
+
+def _page(view: QWidget) -> QWidget:
+    """Where a page's own layout goes: on the page, or on a sheet that scrolls."""
+    if not repairs.ON:
+        return view
+    scroller = _Scroller(view)
+    around = QVBoxLayout(view)
+    around.setContentsMargins(0, 0, 0, 0)
+    around.addWidget(scroller)
+    return scroller.sheet
+
+
 class VideoSurface(QWidget):
     """The window libvlc draws into.
 
@@ -79,8 +188,16 @@ class VideoSurface(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("stage")
+        self.setAccessibleName(strings.THE_PICTURE)
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        # libvlc brings a window of its own and takes it away again on Stop, and
+        # at the end of a Blu-ray. What is left is this one, which has to be dark
+        # by itself, or it shows whatever page was drawn there last.
+        self.setAttribute(
+            Qt.WidgetAttribute.WA_OpaquePaintEvent, sys.platform != "darwin" and not repairs.ON
+        )
+        # Black by the style sheet, which a widget of a kind of its own has to ask for.
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, sys.platform != "darwin" and repairs.ON)
         self.setAutoFillBackground(True)
         palette = self.palette()
         palette.setColor(QPalette.ColorRole.Window, QColor(0, 0, 0))
@@ -160,7 +277,7 @@ class TitleDelegate(QStyledItemDelegate):
         if ordinal and playing:
             glyph = icons.pixmap("bars", 13, theme.BRASS)
             painter.drawPixmap(
-                left, rect.top() + (rect.height() - glyph.height()) // 2, glyph
+                left, rect.top() + int(rect.height() - sharp.height(glyph)) // 2, glyph
             )
             left += self.ORDINAL_W
         elif ordinal:
@@ -244,6 +361,10 @@ class DiscHeader(QWidget):
         self.name.setObjectName("discName")
         self.name.setFont(theme.display_font(31))
         self.name.setWordWrap(True)
+        if repairs.ON:
+            # A volume label is one long word. It may not push the page wider
+            # than the panel, or the running times go out of sight with it.
+            self.name.setMinimumWidth(1)
         column.addWidget(self.name)
 
         self.by = QLabel("")
@@ -345,7 +466,11 @@ class WelcomeView(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        across = QHBoxLayout(self)
+        #: The drives the rows on the page were made from.
+        self._drives_shown: list | None = None
+        self._shelf_shown: list | None = None
+        self._buttons: tuple[QPushButton, ...] = ()
+        across = QHBoxLayout(_page(self))
         across.setContentsMargins(theme.EDGE, theme.EDGE, theme.EDGE, theme.EDGE)
         across.setSpacing(0)
 
@@ -412,6 +537,9 @@ class WelcomeView(QWidget):
         shelf.setIcon(icons.icon("disc", 16, theme.MUTED))
         shelf.setToolTip(strings.ADD_TO_SHELF_TIP)
         shelf.clicked.connect(self.add_to_shelf.emit)
+        if repairs.ON:
+            reach.name_plainly(shelf, strings.ADD_TO_SHELF, strings.ADD_TO_SHELF_TIP)
+        self._buttons = (folder, image, shelf)
         buttons.addWidget(folder)
         buttons.addWidget(image)
         buttons.addWidget(shelf)
@@ -443,8 +571,65 @@ class WelcomeView(QWidget):
         self._resting.setGraphicsEffect(effect)
         across.addWidget(self._resting, 2, Qt.AlignmentFlag.AlignCenter)
 
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        if repairs.ON and not self._resting.isHidden():
+            hint.setWidth(hint.width() - self._resting.width())
+        return hint
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if repairs.ON:
+            # The disc is there to be looked at. The words and the rows are
+            # there to be used, so on a narrow page they are what stays.
+            self._resting.setVisible(self.width() >= self._room_for_disc())
+
+    def _room_for_disc(self) -> int:
+        """How wide the page has to be to have the disc on it as well.
+
+        The scroll bar's room is in it, and so is whatever the drives and the
+        shelf are called, which nobody knows when the page is made.
+        """
+        room = self.layout().minimumSize().width()
+        return room + self._resting.width() if self._resting.isHidden() else room
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # Coming Home moves the focus onto this page, and Qt gives it to the
+        # first thing there unless something had it before. The buttons have
+        # always been that, for somebody who never touched Tab.
+        if repairs.ON and self.focusWidget() is None and QApplication.focusWidget() is not None:
+            self._buttons[0].setFocus()
+
+    def _put_in_order(self) -> None:
+        """Tab and VoiceOver both go down the page.
+
+        Each goes by the order things were made in, and the rows are made
+        after the buttons under them, every time the lists change.
+        """
+        if not repairs.ON:
+            return
+
+        def rows(place: QVBoxLayout) -> list[QWidget]:
+            return [place.itemAt(index).widget() for index in range(place.count())]
+
+        down = [*rows(self._drives), self._shelf_label, *rows(self._shelf), *self._buttons]
+        for widget in down:
+            widget.raise_()
+        for before, after in pairwise([w for w in down if isinstance(w, QAbstractButton)]):
+            QWidget.setTabOrder(before, after)
+
     def set_drives(self, drives: list) -> None:
         """Redraw the drive list. One row per drive; the ones with a disc lead."""
+        held = None
+        if repairs.ON:
+            # Asked every second and a half. Rows made afresh each time would
+            # take the keyboard, and VoiceOver's place, away with the old ones.
+            if drives == self._drives_shown:
+                return
+            self._drives_shown = list(drives)
+            focused = QApplication.focusWidget()
+            held = focused.mount if isinstance(focused, _DriveRow) else None
         while self._drives.count():
             item = self._drives.takeAt(0)
             widget = item.widget()
@@ -455,13 +640,22 @@ class WelcomeView(QWidget):
             empty = QLabel(strings.NO_DRIVE)
             empty.setObjectName("note")
             self._drives.addWidget(empty)
+            self._put_in_order()
             return
 
         for drive in sorted(drives, key=lambda d: not d.has_media):
-            self._drives.addWidget(_DriveRow(drive, self.open_drive))
+            row = _DriveRow(drive, self.open_drive)
+            self._drives.addWidget(row)
+            if held is not None and row.mount == held:
+                row.setFocus()
+        self._put_in_order()
 
     def set_shelf(self, entries: list) -> None:
         """Redraw the shelf: films, then albums, then games, as ``shelf.scan`` orders them."""
+        if repairs.ON:
+            if entries and entries == self._shelf_shown:
+                return
+            self._shelf_shown = list(entries)
         while self._shelf.count():
             item = self._shelf.takeAt(0)
             widget = item.widget()
@@ -476,12 +670,14 @@ class WelcomeView(QWidget):
             empty.setWordWrap(True)
             empty.setMaximumWidth(520)
             self._shelf.addWidget(empty)
+            self._put_in_order()
             return
         for entry in entries:
             self._shelf.addWidget(_ShelfRow(entry, self.open_shelf_entry))
+        self._put_in_order()
 
 
-class _ShelfRow(QWidget):
+class _ShelfRow(reach.RowBase):
     """One copy on the shelf: its title, then what it is and whose. Pressable."""
 
     def __init__(self, entry, signal, parent: QWidget | None = None) -> None:
@@ -496,7 +692,9 @@ class _ShelfRow(QWidget):
         self.setMaximumWidth(520)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(self._root)
-        self.setAccessibleName(f"{self._title}, {self._line}")
+        words = f"{self._title}, {self._line}"
+        self.setAccessibleName(words)
+        reach.make_pressable(self, words, lambda: signal.emit(self._root))
 
     def enterEvent(self, event) -> None:
         self._hover = True
@@ -509,7 +707,7 @@ class _ShelfRow(QWidget):
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton and not isinstance(self, QAbstractButton):
             self._signal.emit(self._root)
         super().mouseReleaseEvent(event)
 
@@ -537,10 +735,12 @@ class _ShelfRow(QWidget):
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
             self._line,
         )
+        if self.hasFocus():
+            reach.paint_focus(painter, QRectF(20, 0, self.width() - 20, self.height()))
         painter.end()
 
 
-class _DriveRow(QWidget):
+class _DriveRow(reach.RowBase):
     """One drive. Pressable when it has something in it, quiet when it does not."""
 
     def __init__(self, drive, signal, parent: QWidget | None = None) -> None:
@@ -555,6 +755,14 @@ class _DriveRow(QWidget):
         if self._live:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(self._text if self._live else strings.DRIVE_EMPTY)
+        reach.make_pressable(self, self._text, lambda: signal.emit(self._mount))
+        if isinstance(self, QAbstractButton):
+            # Still there to be read out, and there is nothing in it to press.
+            self.setEnabled(self._live)
+
+    @property
+    def mount(self) -> str:
+        return self._mount
 
     def enterEvent(self, event) -> None:
         self._hover = True
@@ -567,7 +775,11 @@ class _DriveRow(QWidget):
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if self._live and event.button() == Qt.MouseButton.LeftButton:
+        if (
+            self._live
+            and event.button() == Qt.MouseButton.LeftButton
+            and not isinstance(self, QAbstractButton)
+        ):
             self._signal.emit(self._mount)
         super().mouseReleaseEvent(event)
 
@@ -581,7 +793,7 @@ class _DriveRow(QWidget):
 
         colour = theme.BONE if self._live else theme.FAINT
         glyph = icons.pixmap("disc", 17, theme.BRASS if self._live else theme.FAINT)
-        painter.drawPixmap(0, (self.height() - glyph.height()) // 2, glyph)
+        painter.drawPixmap(0, int(self.height() - sharp.height(glyph)) // 2, glyph)
 
         painter.setFont(theme.ui_font(13, weight=300))
         painter.setPen(QColor(colour))
@@ -590,6 +802,8 @@ class _DriveRow(QWidget):
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
             self._text,
         )
+        if self.hasFocus():
+            reach.paint_focus(painter, QRectF(20, 0, self.width() - 20, self.height()))
         painter.end()
 
 
@@ -602,7 +816,7 @@ class TitleListView(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        layout = QVBoxLayout(_page(self))
         layout.setContentsMargins(
             theme.PANEL_EDGE, theme.PANEL_EDGE, theme.PANEL_EDGE, theme.PANEL_EDGE
         )
@@ -628,8 +842,10 @@ class TitleListView(QWidget):
         self._list.setMouseTracking(True)
         self._list.setSpacing(0)
         self._list.setUniformItemSizes(False)
+        self._list.setAccessibleName(strings.ON_THIS_DISC)
         self._list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._list.itemActivated.connect(self._on_activated)
+        return_opens(self._list)
         self._list.itemClicked.connect(self._on_activated)
         layout.addWidget(self._list, 1)
 
@@ -845,6 +1061,10 @@ _PICTURE_SUFFIXES = frozenset(
 _DISC_SUFFIXES = frozenset({".iso", ".img", ".bin", ".cue", ".mds", ".nrg"})
 
 
+def _is_mac_app(path: Path) -> bool:
+    return sys.platform == "darwin" and mac_game.is_app(path)
+
+
 def _file_glyph(suffix: str) -> str:
     lowered = suffix.lower()
     if lowered in _PICTURE_SUFFIXES:
@@ -871,7 +1091,7 @@ class GameView(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        layout = QVBoxLayout(_page(self))
         layout.setContentsMargins(theme.EDGE, 34, theme.EDGE, 30)
         layout.setSpacing(0)
 
@@ -972,6 +1192,7 @@ class GameView(QWidget):
         self._tree = QTreeWidget()
         self._tree.setColumnCount(2)
         self._tree.setHeaderLabels([strings.FILES, "Size"])
+        self._tree.setAccessibleName(strings.FILES)
         self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._tree.header().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -980,6 +1201,7 @@ class GameView(QWidget):
         self._tree.setMouseTracking(True)
         self._tree.itemActivated.connect(self._on_activated)
         self._tree.itemExpanded.connect(self._on_expanded)
+        return_opens(self._tree)
         self._tree.hide()
         layout.addSpacing(18)
         layout.addWidget(self._tree, 1)
@@ -1054,7 +1276,12 @@ class GameView(QWidget):
         self._key = record.key if ours and record is not None else ""
         self._key_signed = bool(record is not None and record.signed_by_us)
         self.key_button.setVisible(bool(self._key))
-        self.menu_button.setVisible(ours and shelf.menu_executable(profile.root) is not None)
+        if sys.platform == "darwin":
+            self._say_what_a_mac_can_do(profile)
+        elif sys.platform == "linux":
+            self._say_what_linux_can_do(profile)
+        else:
+            self.menu_button.setVisible(ours and shelf.menu_executable(profile.root) is not None)
         cover = profile.art.cover
         self.cover.setVisible(cover is not None)
         if cover is not None:
@@ -1078,10 +1305,44 @@ class GameView(QWidget):
             self._tree.hide()
             self._tail.show()
 
+    def _say_what_a_mac_can_do(self, profile: DiscProfile) -> None:
+        """The disc menu is a Windows program, so a Mac is never offered it.
+
+        What this page offers instead is the Mac version, on the discs that
+        carry one, and the button says what pressing it does.
+        """
+        found = mac_game.find(profile.root)
+        self.body.setText(
+            strings.mac_game_note(
+                ours=profile.ours,
+                kind=found.kind.value if found is not None else "",
+                instructions=found.instructions.name if found is not None and found.instructions else "",
+                listed=profile.root.is_dir(),
+            )
+        )
+        self.menu_button.setText(strings.mac_game_button(found.kind.value if found is not None else ""))
+        self.menu_button.setVisible(found is not None)
+
+    def _say_what_linux_can_do(self, profile: DiscProfile) -> None:
+        """The same on Linux, where Goldwing copies or shows the game and starts nothing."""
+        found = linux_game.on(profile)
+        kind = found.kind.value if found is not None else ""
+        self.body.setText(
+            strings.linux_game_note(
+                ours=profile.ours,
+                kind=kind,
+                instructions=found.instructions.name if found is not None and found.instructions else "",
+                image=profile.root.is_file(),
+            )
+        )
+        self.menu_button.setText(strings.linux_game_button(kind))
+        self.menu_button.setVisible(found is not None)
+
     def _fill(self, parent: QTreeWidgetItem, folder: Path) -> None:
         try:
             entries = sorted(
-                folder.iterdir(), key=lambda path: (path.is_file(), path.name.lower())
+                without_litter(folder.iterdir()),
+                key=lambda path: (path.is_file(), path.name.lower()),
             )
         except OSError:
             return
@@ -1090,7 +1351,11 @@ class GameView(QWidget):
             item.setText(0, entry.name)
             item.setData(0, Qt.ItemDataRole.UserRole, str(entry))
             item.setForeground(1, QColor(theme.DIM))
-            if entry.is_dir():
+            if _is_mac_app(entry):
+                # A folder to a disc, and one thing to a person.
+                item.setForeground(0, QColor(theme.BONE))
+                item.setIcon(0, icons.icon("play", 15, theme.MUTED))
+            elif entry.is_dir():
                 item.setForeground(0, QColor(theme.BONE))
                 item.setIcon(0, icons.icon("folder", 15, theme.MUTED))
                 QTreeWidgetItem(item)
@@ -1109,7 +1374,7 @@ class GameView(QWidget):
 
     def _on_activated(self, item: QTreeWidgetItem, _column: int) -> None:
         path = Path(item.data(0, Qt.ItemDataRole.UserRole))
-        if path.is_file():
+        if path.is_file() or _is_mac_app(path):
             self.open_file.emit(path)
 
 
@@ -1120,7 +1385,7 @@ class BrowserView(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        layout = QVBoxLayout(self)
+        layout = QVBoxLayout(_page(self))
         layout.setContentsMargins(theme.EDGE, 34, theme.EDGE, 30)
         layout.setSpacing(0)
 
@@ -1138,6 +1403,7 @@ class BrowserView(QWidget):
         self._tree = QTreeWidget()
         self._tree.setColumnCount(2)
         self._tree.setHeaderLabels([strings.FILES, "Size"])
+        self._tree.setAccessibleName(strings.FILES)
         self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self._tree.header().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -1146,6 +1412,7 @@ class BrowserView(QWidget):
         self._tree.setMouseTracking(True)
         self._tree.itemActivated.connect(self._on_activated)
         self._tree.itemExpanded.connect(self._on_expanded)
+        return_opens(self._tree)
         layout.addWidget(self._tree, 1)
 
     def show_disc(self, profile: DiscProfile) -> None:
@@ -1175,7 +1442,8 @@ class BrowserView(QWidget):
     def _fill(self, parent: QTreeWidgetItem, folder: Path) -> None:
         try:
             entries = sorted(
-                folder.iterdir(), key=lambda path: (path.is_file(), path.name.lower())
+                without_litter(folder.iterdir()),
+                key=lambda path: (path.is_file(), path.name.lower()),
             )
         except OSError:
             return
@@ -1184,7 +1452,11 @@ class BrowserView(QWidget):
             item.setText(0, entry.name)
             item.setData(0, Qt.ItemDataRole.UserRole, str(entry))
             item.setForeground(1, QColor(theme.DIM))
-            if entry.is_dir():
+            if _is_mac_app(entry):
+                # A folder to a disc, and one thing to a person.
+                item.setForeground(0, QColor(theme.BONE))
+                item.setIcon(0, icons.icon("play", 15, theme.MUTED))
+            elif entry.is_dir():
                 item.setForeground(0, QColor(theme.BONE))
                 item.setIcon(0, icons.icon("folder", 15, theme.MUTED))
                 # A placeholder child makes the twisty appear; the real
@@ -1206,7 +1478,7 @@ class BrowserView(QWidget):
 
     def _on_activated(self, item: QTreeWidgetItem, _column: int) -> None:
         path = Path(item.data(0, Qt.ItemDataRole.UserRole))
-        if path.is_file():
+        if path.is_file() or _is_mac_app(path):
             self.open_file.emit(path)
 
 
@@ -1223,9 +1495,14 @@ class AudioCdView(QWidget):
 
     play_track = pyqtSignal(int)
 
+    #: How wide the disc is drawn, and the least it is drawn on a short page.
+    FACE = 286
+    SMALL_FACE = 120
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        row = QHBoxLayout(self)
+        self._sheet = _page(self)
+        row = QHBoxLayout(self._sheet)
         row.setContentsMargins(theme.EDGE + 4, 52, theme.EDGE + 8, 30)
         row.setSpacing(48)
 
@@ -1233,7 +1510,11 @@ class AudioCdView(QWidget):
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(0)
 
-        self.face = artwork.DiscFace(size=286)
+        if repairs.ON:
+            # The column keeps its width when the disc in it is drawn smaller,
+            # or the name under it would wrap on to more lines and need the room.
+            left.addStrut(self.FACE)
+        self.face = artwork.DiscFace(size=self.FACE)
         left.addWidget(self.face, 0, Qt.AlignmentFlag.AlignLeft)
         left.addSpacing(40)
 
@@ -1252,6 +1533,9 @@ class AudioCdView(QWidget):
         self._artist.setObjectName("discBy")
         self._artist.setContentsMargins(0, 9, 0, 0)
         self._artist.setWordWrap(True)
+        if repairs.ON:
+            # As the album. A name with no spaces would push the tracks away.
+            self._artist.setMaximumWidth(300)
         left.addWidget(self._artist)
 
         self._summary = QLabel("")
@@ -1280,7 +1564,9 @@ class AudioCdView(QWidget):
         self._list.setItemDelegate(TitleDelegate(self._list))
         self._list.setMouseTracking(True)
         self._list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._list.setAccessibleName(strings.TRACKS)
         self._list.itemActivated.connect(self._emit)
+        return_opens(self._list)
         self._list.itemClicked.connect(self._emit)
         right.addWidget(self._list, 1)
         row.addLayout(right, 1)
@@ -1306,6 +1592,7 @@ class AudioCdView(QWidget):
             parts.append(strings.timecode(total))
         self._summary.setText(" · ".join(parts))
         self.face.set_face(profile.art.face, title)
+        self._fit_the_face()
 
         self._list.clear()
         for index, entry in enumerate(profile.titles):
@@ -1324,6 +1611,19 @@ class AudioCdView(QWidget):
             item = self._list.item(row)
             item.setData(ROLE_PLAYING, item.data(ROLE_NUMBER) == index)
         self._list.viewport().update()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_the_face()
+
+    def _fit_the_face(self) -> None:
+        """The disc gives up its size before the album's name goes off the page."""
+        if not repairs.ON:
+            return
+        around = self._sheet.heightForWidth(self.width()) - self.face.height()
+        side = min(self.FACE, max(self.SMALL_FACE, self.height() - around))
+        if side != self.face.width():
+            self.face.setFixedSize(side, side)
 
     def _emit(self, item: QListWidgetItem) -> None:
         self.play_track.emit(int(item.data(ROLE_NUMBER)))

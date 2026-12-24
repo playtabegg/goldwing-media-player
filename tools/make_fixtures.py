@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import json
 import shutil
+import ssl
 import subprocess
 import sys
 import urllib.request
@@ -34,8 +35,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tools"))
 
-from tests.fixtures.authoring import bdmv, graphics, hdmv, spu, videots  # noqa: E402
+from tests.fixtures.authoring import bdmv, graphics, hdmv, pages, spu, videots  # noqa: E402
 from wti_player.formats import clpi as clpi_reader  # noqa: E402
 
 OUT = REPO / "tests" / "fixtures" / "_generated"
@@ -48,6 +50,16 @@ TSMUXER_URL = (
     f"tsMuxer-{TSMUXER_VERSION}-win64.zip"
 )
 TSMUXER_SHA256 = "e3cf117d2c6f01332188123641c63fe38ab9731ae7aa23645f6f9a261a7a301c"
+TSMUXER_NAME = "tsMuxeR.exe"
+TSMUXER_ARCHIVE = f"tsMuxer-{TSMUXER_VERSION}.zip"
+if sys.platform == "darwin":
+    TSMUXER_ARCHIVE = f"tsMuxer-{TSMUXER_VERSION}-mac.zip"
+    TSMUXER_URL = (
+        "https://github.com/justdan96/tsMuxer/releases/download/"
+        f"{TSMUXER_VERSION}/{TSMUXER_ARCHIVE}"
+    )
+    TSMUXER_SHA256 = "bf90b608321f491b955fd9432000a8370c048e9c306e3a5833dfd75e5fa530e1"
+    TSMUXER_NAME = "tsMuxeR"
 
 #: 45 kHz, and the instant every Blu-ray convention starts a clip at.
 CLIP_START_45K = 27_000_000
@@ -88,17 +100,22 @@ def require_ffmpeg() -> str:
 
 
 def require_tsmuxer() -> str:
-    local = TOOLS / "tsMuxeR.exe"
+    local = TOOLS / TSMUXER_NAME
     if local.is_file():
         return str(local)
     found = shutil.which("tsMuxeR") or shutil.which("tsmuxer")
     if found:
         return found
+    if sys.platform.startswith("linux"):
+        raise MissingTool(
+            "tsMuxeR is not on PATH. Make the sample discs on Windows, with "
+            "tools/make_fixtures.py, and copy tests/fixtures/_generated here."
+        )
     print(f"fetching tsMuxeR {TSMUXER_VERSION}")
     TOOLS.mkdir(parents=True, exist_ok=True)
-    archive = TOOLS / f"tsMuxer-{TSMUXER_VERSION}.zip"
+    archive = TOOLS / TSMUXER_ARCHIVE
     if not archive.exists():
-        with urllib.request.urlopen(TSMUXER_URL, timeout=180) as response:
+        with urllib.request.urlopen(TSMUXER_URL, timeout=180, context=_tls()) as response:
             archive.write_bytes(response.read())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if digest != TSMUXER_SHA256:
@@ -111,7 +128,18 @@ def require_tsmuxer() -> str:
         zf.extractall(TOOLS)
     if not local.is_file():
         raise MissingTool(f"tsMuxeR was not in {archive}")
+    if sys.platform == "darwin":
+        local.chmod(0o755)  # zipfile drops the mode a Mac program needs to run
     return str(local)
+
+
+def _tls() -> ssl.SSLContext | None:
+    """On a Mac, the certificates the engine is fetched with. Elsewhere Python has its own."""
+    if sys.platform != "darwin":
+        return None
+    import fetch_vlc
+
+    return fetch_vlc._mac_tls()
 
 
 # --------------------------------------------------------------------------
@@ -181,6 +209,22 @@ def mux_blu_ray(source: Path, out_dir: Path, *, audio: bool, force: bool) -> Pat
     return out_dir
 
 
+def build_long_sound(feature: Path, target: Path, seconds: int, force: bool) -> Path:
+    """The feature with a sound that goes on after its last picture."""
+    if target.exists() and not force:
+        return target
+    longer = SRC / f"{target.name}.mkv"
+    run(
+        [
+            require_ffmpeg(), "-y", "-loglevel", "error", "-i", str(feature),
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+            "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+            "-c:a", "ac3", "-b:a", "192k", "-ac", "2", str(longer),
+        ]
+    )
+    return mux_blu_ray(longer, target, audio=True, force=True)
+
+
 # --------------------------------------------------------------------------
 # The menu disc
 # --------------------------------------------------------------------------
@@ -189,6 +233,8 @@ MENU_PLAYLIST = 0
 FEATURE_PLAYLIST = 1
 MOBJ_MENU = 0
 MOBJ_FEATURE = 1
+#: The index numbers titles from 1.
+FEATURE_TITLE = 1
 
 
 def build_menu() -> tuple[hdmv.Menu, list[bytes]]:
@@ -208,7 +254,7 @@ def build_menu() -> tuple[hdmv.Menu, list[bytes]]:
             normal_object=0,
             selected_object=1,
             lower=1,
-            commands=(hdmv.cmd_jump_title(1),),
+            commands=(hdmv.cmd_jump_title(FEATURE_TITLE),),
         ),
         hdmv.Button(
             button_id=1,
@@ -217,7 +263,7 @@ def build_menu() -> tuple[hdmv.Menu, list[bytes]]:
             normal_object=2,
             selected_object=3,
             upper=0,
-            commands=(hdmv.cmd_play_playlist_at_mark(FEATURE_PLAYLIST, 1),),
+            commands=hdmv.button_play_title_at_mark(FEATURE_TITLE, 1),
         ),
     )
     page = hdmv.Page(page_id=0, palette_id=0, buttons=buttons, default_selected=0)
@@ -313,12 +359,11 @@ def assemble_menu_disc(menu_src: Path, feature_src: Path, target: Path) -> Path:
                     hdmv.cmd_jump_object(MOBJ_MENU),
                 )
             ),
-            # 1: the feature. When it ends, the menu comes back.
+            # 1: the feature, from the start or from the mark a button asked for.
+            # When it ends, the disc goes to its Top Menu, and says so. A jump to
+            # the menu's object shows the same menu, still called title 1.
             bdmv.MovieObjectSpec(
-                commands=(
-                    hdmv.cmd_play_playlist(FEATURE_PLAYLIST),
-                    hdmv.cmd_jump_object(MOBJ_MENU),
-                )
+                commands=hdmv.object_play_from_asked_mark(FEATURE_PLAYLIST)
             ),
         ]
     )
@@ -356,9 +401,10 @@ def build_dvd(target: Path, force: bool) -> Path:
     `dvdauthor` is not on this machine and the Player's DVD support has to be
     testable before a real disc turns up, so the tables are written by hand —
     the same way the Blu-ray menu is.
+
+    The tables are written anew each time, as for the two discs after this one:
+    that is quick, and what writes them does change. The video is not.
     """
-    if (target / "VIDEO_TS" / "VIDEO_TS.IFO").is_file() and not force:
-        return target
     if target.exists():
         shutil.rmtree(target)
 
@@ -400,8 +446,7 @@ def build_dvd_menu_disc(target: Path, force: bool) -> Path:
     lit button uses in the NAV pack again. ffmpeg writes none of them; it is
     a muxer, not an authoring tool. So they are written here.
     """
-    if (target / "VIDEO_TS" / "VTS_01_0.VOB").is_file() and not force:
-        return target
+    menu_video = SRC / "dvd_menu.vob"
     if target.exists():
         shutil.rmtree(target)
 
@@ -412,7 +457,6 @@ def build_dvd_menu_disc(target: Path, force: bool) -> Path:
     # The menu's video: a still, four seconds of it.
     menu_still = SRC / "dvd_menu_bg.png"
     graphics.menu_background(720, 480).save(menu_still)
-    menu_video = SRC / "dvd_menu.vob"
     if not menu_video.exists() or force:
         print("encoding the DVD menu background (4s still)")
         run(
@@ -451,6 +495,51 @@ def build_dvd_menu_disc(target: Path, force: bool) -> Path:
         menu_vob=menu_vob,
     )
     print("wrote a DVD-Video disc with a menu on it")
+    return target
+
+
+#: What is behind each page of the menu, and in the films: a plain color each,
+#: so a test can tell from one pixel where it is. And how long it runs.
+PAGE_COLOURS = {
+    "root": ("0x203060", 1.0),
+    "chapters": ("0x206030", 1.0),
+    "off": ("0x602020", 1.0),
+    "on": ("0x606020", 1.0),
+    "scene": ("0x602060", 1.0),
+    "clips": ("0x206060", 2.0),
+    "film": ("0x808080", 3.0),
+    "first clip": ("0xa06020", 1.5),
+    "second clip": ("0x20a060", 1.5),
+}
+
+
+def build_dvd_pages_disc(target: Path, force: bool) -> Path:
+    """A DVD whose menu has pages, as dvdauthor writes one. See ``authoring/pages``."""
+    videos = {}
+    for name, (colour, seconds) in PAGE_COLOURS.items():
+        made = SRC / f"dvd_page_{name.replace(' ', '_')}.vob"
+        if not made.exists() or force:
+            print(f"encoding the DVD's page behind {name} ({seconds:.1f}s)")
+            run(
+                [
+                    require_ffmpeg(), "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi",
+                    "-i", f"color=c={colour}:size=720x480:rate=30000/1001:duration={seconds}",
+                    "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={seconds}",
+                    "-target", "ntsc-dvd", "-aspect", "16:9", "-shortest", str(made),
+                ]
+            )
+        videos[name] = made.read_bytes()
+    films = tuple(videos.pop(name) for name in ("film", "first clip", "second clip"))
+    if target.exists():
+        shutil.rmtree(target)
+    pages.write(
+        target,
+        videos=videos,
+        films=films,
+        seconds={name: seconds for name, (_colour, seconds) in PAGE_COLOURS.items()},
+    )
+    print("wrote a DVD-Video disc whose menu has pages")
     return target
 
 
@@ -617,6 +706,11 @@ def build_iso(source: Path, target: Path, label: str, force: bool) -> Path | Non
     """A UDF image of a folder, using oscdimg where the Windows ADK has it."""
     if target.exists() and not force:
         return target
+    if sys.platform == "darwin":
+        target.unlink(missing_ok=True)
+        run(["hdiutil", "makehybrid", "-udf", "-udf-volume-name", label,
+             "-o", str(target), str(source)])
+        return target
     oscdimg = shutil.which("oscdimg") or _adk_oscdimg()
     if not oscdimg:
         print(f"  skipping {target.name}: no oscdimg (install the Windows ADK deployment tools)")
@@ -649,8 +743,12 @@ def main(argv: list[str] | None = None) -> int:
             ("bd_feature/", "plain Blu-ray, one title, three chapters (ffmpeg + tsMuxeR)"),
             ("bd_menu/", "Blu-ray with a hand-authored HDMV menu"),
             ("bd_menu.iso", "the menu disc as a UDF image (oscdimg)"),
+            ("bd_sound_15/", "the plain Blu-ray, with sound that goes on for three seconds"),
+            ("bd_sound_17/", "the same, for five"),
             ("dvd_disc/", "a DVD-Video disc: hand-written VIDEO_TS around an ffmpeg VOB"),
             ("dvd_menu_disc/", "the same, with a menu: buttons, a subpicture and a palette"),
+            ("dvd_pages_disc/", "a DVD whose menu has pages, as dvdauthor writes one"),
+            ("dvd_menu_disc.iso", "that DVD as an image (oscdimg)"),
             ("data_disc/", "an ordinary data/M-Disc archive tree"),
             ("game_disc/", "a Rialto-shaped game disc"),
         ):
@@ -670,8 +768,14 @@ def main(argv: list[str] | None = None) -> int:
     build_iso(OUT / "bd_menu", OUT / "bd_menu.iso", "WTI_MENU_TEST", args.force)
     build_iso(OUT / "bd_feature", OUT / "bd_feature.iso", "WTI_FEATURE", args.force)
 
+    for seconds in (15, 17):
+        build_long_sound(feature_src, OUT / f"bd_sound_{seconds}", seconds, args.force)
+
     build_dvd(OUT / "dvd_disc", args.force)
     build_dvd_menu_disc(OUT / "dvd_menu_disc", args.force)
+    build_dvd_pages_disc(OUT / "dvd_pages_disc", args.force)
+    # The folder is written anew each time, and so is its image.
+    build_iso(OUT / "dvd_menu_disc", OUT / "dvd_menu_disc.iso", "DVD_MENU_TEST", force=True)
     build_data_disc(OUT / "data_disc", args.force)
     build_game_disc(OUT / "game_disc", args.force)
     build_iso(OUT / "game_disc", OUT / "game_disc.iso", "SHOOTY_SHOOTY", args.force)

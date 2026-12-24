@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..litter import matching
 from .bitreader import BitReader, TruncatedError
 
 #: Blu-ray timestamps tick at 45 kHz.
@@ -437,7 +438,7 @@ def read_all(playlist_dir: Path) -> list[Playlist]:
     """
     out: list[Playlist] = []
     deadline = time.monotonic() + READ_ALL_SECONDS
-    for path in sorted(playlist_dir.glob("*.mpls"))[:MAX_PLAYLISTS]:
+    for path in sorted(matching(playlist_dir, "*.mpls"))[:MAX_PLAYLISTS]:
         try:
             out.append(read(path))
         except (MplsError, OSError):

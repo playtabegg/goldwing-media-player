@@ -196,6 +196,70 @@ class TestIndex:
         assert index.first_play.bdjo_name == "00000"
 
 
+def jump(option: int, number: int, *, looked_up: bool = False) -> bytes:
+    """0 and 2 go to an object, 1 and 3 to a title. libbluray was asked."""
+    return hdmv._command(1, 0, 1, branch_opt=option, imm1=not looked_up, dst=number)
+
+
+def play(option: int, number: int, *, looked_up: bool = False) -> bytes:
+    return hdmv._command(2, 0, 2, branch_opt=option, imm1=not looked_up, dst=number)
+
+
+class TestWhichPlaylistATitlePlays:
+    @staticmethod
+    def of(titles: list[int], *objects: tuple[bytes, ...]) -> tuple[int | None, ...]:
+        return index_bdmv.playlists_of(
+            index_bdmv.parse_index(bdmv.build_index(first_play=0, top_menu=0, titles=titles)),
+            index_bdmv.parse_movie_objects(
+                bdmv.build_movie_objects([bdmv.MovieObjectSpec(commands=c) for c in objects])
+            ),
+        )
+
+    @pytest.mark.parametrize("option", [0, 1, 2])
+    def test_the_one_its_object_names(self, option) -> None:
+        assert self.of([1, 0], (play(option, 7),), (play(option, 2), jump(1, 0))) == (2, 7)
+
+    @pytest.mark.parametrize("option", [0, 2])
+    def test_an_object_that_sends_the_disc_to_another_is_followed(self, option) -> None:
+        assert self.of([0], (jump(option, 2),), (play(0, 5),), (play(0, 9),)) == (9,)
+
+    @pytest.mark.parametrize("option", [1, 3])
+    def test_so_is_one_that_sends_it_to_a_title(self, option) -> None:
+        # Title 2 is object 1. Read as an object it would be the third.
+        assert self.of([0, 1], (jump(option, 2),), (play(0, 5),), (play(0, 9),)) == (5, 5)
+
+    @pytest.mark.parametrize(
+        "commands",
+        [
+            (),
+            (play(0, 1), play(0, 2)),
+            (play(0, 4, looked_up=True),),
+            (play(0, 1), play(0, 4, looked_up=True)),
+            (jump(0, 4, looked_up=True),),
+            (jump(0, 0),),
+            (jump(0, 88),),
+            (jump(1, 0),),
+            (jump(1, 88),),
+            (hdmv._command(1, 0, 2, branch_opt=3, imm1=True, dst=1),),
+        ],
+        ids=["empty", "two", "looked up", "one of each", "jump looked up", "to itself",
+             "to none", "to the menu", "to no title", "stops a playlist"],
+    )
+    def test_one_that_does_not_say_is_not_guessed(self, commands) -> None:
+        assert self.of([0], commands) == (None,)
+
+    def test_nor_is_a_java_title(self) -> None:
+        java = index_bdmv.IndexEntry(object_type=index_bdmv.OBJECT_TYPE_BDJ, playback_type=0)
+        disc = index_bdmv.Index(version="0200", first_play=java, top_menu=java, titles=(java,))
+        assert index_bdmv.playlists_of(disc, ()) == (None,)
+
+    def test_the_disc_says_it_in_the_rows_own_numbers(self, menu_disc, feature_disc) -> None:
+        from wti_player.optical.identify import identify
+
+        assert identify(menu_disc).plays == (1, 0)
+        assert identify(feature_disc).plays == (0,)
+
+
 class TestAgainstARealDisc:
     """The readers are only right if they agree with a disc a tool made."""
 

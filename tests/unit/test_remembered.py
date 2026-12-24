@@ -10,6 +10,7 @@ Eject; the preview panel can read its folder again.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import ClassVar
 
@@ -112,9 +113,26 @@ class TestTheRecentList:
             window.open_path(empty)
             assert prefs.recent() == []
             assert remember([], Path("E:\\BDMV"), drive_roots={"E:\\"}) == []
-            assert remember([], Path("e:/films/x.iso"), drive_roots={"E:\\"}) == []
         finally:
             window.close()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="a drive letter is only a drive on Windows")
+    def test_a_file_on_a_lettered_drive_is_not_remembered(self) -> None:
+        assert remember([], Path("e:/films/x.iso"), drive_roots={"E:\\"}) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="on Windows a disc is a drive letter, not a folder")
+    def test_nothing_on_a_mounted_disc_is_remembered(self, tmp_path: Path) -> None:
+        disc = tmp_path / "Volumes" / "MY_FILM"
+        (disc / "BDMV").mkdir(parents=True)
+        neighbour = tmp_path / "Volumes" / "MY_FILM_COPY"
+        neighbour.mkdir()
+        roots = {str(disc)}
+        assert remember([], disc, drive_roots=roots) == []
+        assert remember([], disc / "BDMV", drive_roots=roots) == []
+        assert remember([], disc / "extras" / "film.iso", drive_roots=roots) == []
+        assert remember([], neighbour, drive_roots=roots) == [neighbour]
+        # An empty drive has no folder, and must not make every folder "on the drive".
+        assert remember([], neighbour, drive_roots={"", "/"}) == [neighbour]
 
 
 class TestRememberedShapeAndVolume:
@@ -296,7 +314,15 @@ class TestWhatIsWrittenToDisk:
         prefs.set_recent([tmp_path / "a", tmp_path / "b.iso"])
         prefs.set_shelf([tmp_path / "shelf"])
         prefs.sync()
-        settings = QSettings(QtPreferences.ORGANISATION, QtPreferences.APPLICATION)
+        settings = QSettings(
+            QSettings.defaultFormat(),
+            QSettings.Scope.UserScope,
+            QtPreferences.ORGANISATION,
+            QtPreferences.APPLICATION,
+        )
+        # The suite's own file under tmp, never the machine's real store.
+        assert settings.format() == QSettings.Format.IniFormat
+        assert Path(settings.fileName()).suffix == ".ini"
         # Four keys since the shelf (30 Aug 2026): the window, the volume, the
         # recent list and the shelf roots. The two path lists are the user's own
         # folders, chosen by them, and nothing else identifying is written: no

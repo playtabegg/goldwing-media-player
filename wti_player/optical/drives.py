@@ -29,7 +29,8 @@ _DRIVE_CDROM = 5
 class OpticalDrive:
     """One optical drive, and whatever is in it right now."""
 
-    #: ``E:\\`` on Windows, a mount point elsewhere.
+    #: ``E:\\`` on Windows, a mount point elsewhere. An audio CD on Linux is
+    #: mounted nowhere, and this is the drive then: ``/dev/sr0``.
     mount: str
     #: A name to put in front of a person: "BD-ROM Drive (E:)".
     description: str = ""
@@ -41,6 +42,23 @@ class OpticalDrive:
     #: A disc is in the drive and Windows cannot read it (scratched, blank,
     #: or a format it does not know). Not the same as an empty tray.
     unreadable: bool = False
+    #: What the drive is called whatever is in it. Empty on Windows, where the
+    #: letter does that job; on a Mac and on Linux the mount belongs to the disc.
+    device: str = ""
+    #: macOS and Linux: a disc is in and is still being read.
+    settling: bool = False
+    #: macOS and Linux: a disc that was read has been let go of and is still in
+    #: the drive.
+    leaving: bool = False
+    #: Linux: a disc this person's account may not open. Unreadable as well.
+    refused: bool = False
+    #: Linux: a disc nobody has mounted, and no udisks to do it. Unreadable as well.
+    no_udisks: bool = False
+
+    @property
+    def key(self) -> str:
+        """What makes two scans of a drive the same drive."""
+        return self.device or self.mount
 
     @property
     def letter(self) -> str:
@@ -59,8 +77,16 @@ class OpticalDrive:
         return self.mount
 
     def describe(self) -> str:
+        if self.refused:
+            return f"{self.description or self.mount} · a disc your account may not open"
+        if self.no_udisks:
+            return f"{self.description or self.mount} · opening this disc takes the package udisks2"
         if self.unreadable:
             return f"{self.description or self.mount} · a disc that cannot be read"
+        if self.settling:
+            return f"{self.description or self.mount} · reading the disc"
+        if self.leaving:
+            return f"{self.description or self.mount} · the disc has been let go"
         if not self.has_media:
             return f"{self.description or self.mount} · empty"
         return f"{self.description or self.mount} · {self.label or 'untitled disc'}"
@@ -166,43 +192,30 @@ def _scan_windows() -> list[OpticalDrive]:
         kernel32.SetErrorMode(previous)
 
 
-def _scan_posix() -> list[OpticalDrive]:
-    """Mac and Linux: whatever is mounted where optical media lands."""
-    roots = [Path("/Volumes"), Path("/media"), Path("/run/media"), Path("/mnt")]
-    drives: list[OpticalDrive] = []
-    for root in roots:
-        if not root.is_dir():
-            continue
-        try:
-            children = sorted(root.iterdir())
-        except OSError:
-            continue
-        for child in children:
-            if child.is_dir() and ((child / "BDMV").is_dir() or (child / "VIDEO_TS").is_dir()):
-                drives.append(
-                    OpticalDrive(
-                        mount=str(child),
-                        description=child.name,
-                        has_media=True,
-                        label=child.name,
-                    )
-                )
-    return drives
-
-
 class SystemScanner:
     """The real one."""
+
+    def __init__(self) -> None:
+        self._own: DriveScanner | None = None
+        if sys.platform == "darwin":
+            from .mac_drives import MacScanner
+
+            self._own = MacScanner()
+        elif sys.platform.startswith("linux"):
+            from .linux_drives import LinuxScanner
+
+            self._own = LinuxScanner()
 
     def scan(self) -> list[OpticalDrive]:
         if sys.platform == "win32":
             return _scan_windows()
-        return _scan_posix()
+        return self._own.scan() if self._own is not None else []
 
     def eject_media(self, mount: str) -> bool:
-        """Open the tray of the drive at ``mount``. Windows only, for now."""
+        """Open the tray of the drive at ``mount``."""
         if sys.platform == "win32":
             return _eject_windows(mount)
-        return False
+        return bool(self._own is not None and self._own.eject_media(mount))  # type: ignore[attr-defined]
 
 
 def _eject_windows(mount: str) -> bool:
@@ -269,7 +282,9 @@ class DriveWatcher:
         return list(self._known.values())
 
     def find(self, mount: str) -> OpticalDrive | None:
-        return self._known.get(mount)
+        return self._known.get(mount) or next(
+            (drive for drive in self._known.values() if mount and drive.mount == mount), None
+        )
 
     def eject(self, mount: str) -> bool:
         """Open the drive's tray. False when the scanner cannot, or the drive refuses."""
@@ -305,10 +320,10 @@ class DriveWatcher:
     def apply(self, drives: list[OpticalDrive]) -> list[DriveEvent]:
         """The quick half of :meth:`poll`: what changed, given a scan."""
         events: list[DriveEvent] = []
-        current = {drive.mount: drive for drive in drives}
+        current = {drive.key: drive for drive in drives}
 
-        for mount, drive in current.items():
-            previous = self._known.get(mount)
+        for key, drive in current.items():
+            previous = self._known.get(key)
             if previous is None:
                 events.append(DriveEvent(DriveEventKind.APPEARED, drive))
                 if drive.has_media:
@@ -316,14 +331,21 @@ class DriveWatcher:
             elif drive.has_media and not previous.has_media:
                 events.append(DriveEvent(DriveEventKind.INSERTED, drive))
             elif previous.has_media and not drive.has_media:
-                events.append(DriveEvent(DriveEventKind.EJECTED, drive))
-            elif drive.has_media and previous.has_media and drive.label != previous.label:
+                # Named by where the disc was. On Windows that is the drive's
+                # own letter; on a Mac the folder went with the disc.
+                gone = drive if drive.mount else replace(drive, mount=previous.mount)
+                events.append(DriveEvent(DriveEventKind.EJECTED, gone))
+            elif (
+                drive.has_media
+                and previous.has_media
+                and (drive.label, drive.mount) != (previous.label, previous.mount)
+            ):
                 # Swapped quickly enough that we never saw the empty tray.
                 events.append(DriveEvent(DriveEventKind.EJECTED, previous))
                 events.append(DriveEvent(DriveEventKind.INSERTED, drive))
 
-        for mount, drive in self._known.items():
-            if mount not in current:
+        for key, drive in self._known.items():
+            if key not in current:
                 events.append(DriveEvent(DriveEventKind.REMOVED, drive))
 
         self._known = current

@@ -9,6 +9,7 @@ copy and the shelf says so.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,10 @@ class TestScan:
         a = tmp_path / "a"
         roots = shelf.add_root([], a)
         roots = shelf.add_root(roots, Path(str(a).upper()))
+        if sys.platform == "linux":
+            # There a name in capitals is another folder.
+            assert roots == [a, Path(str(a).upper())]
+            roots = shelf.remove_root(roots, Path(str(a).upper()))
         assert len(roots) == 1
         roots = shelf.add_root(roots, tmp_path / "b")
         assert [p.name for p in roots] == ["A", "b"] or [p.name.lower() for p in roots] == ["a", "b"]

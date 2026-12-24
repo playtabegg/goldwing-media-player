@@ -7,7 +7,10 @@ Every failure is a :class:`FeedProblem` with one sentence for the person.
 from __future__ import annotations
 
 import json
+import os
 import re
+import ssl
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -43,7 +46,7 @@ class FeedProblem(Exception):
 
 
 #: What Help > Check for a new Player says when no feed is published yet (GW-9).
-NOTHING_PUBLISHED = "No Goldwing release feed has been published yet. Your installed Player is unchanged."
+NOTHING_PUBLISHED = "No newer Goldwing has been published yet. The Goldwing you have is unchanged."
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,50 @@ CHUNK_BYTES = 256 * 1024
 Progress = Callable[[int, int], None]
 
 
+#: The certificates a Mac keeps for programs that do not use its own library.
+MAC_CERTIFICATES = "/etc/ssl/cert.pem"
+
+
+#: Where the distributions keep theirs. A packed Python looks where the one
+#: that built it did, and most of the others have no such file.
+LINUX_CERTIFICATES = (
+    "/etc/ssl/certs/ca-certificates.crt",  # Debian, Ubuntu, Mint, Arch
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  # Fedora, Red Hat
+    "/etc/pki/tls/certs/ca-bundle.crt",  # Fedora, Red Hat, older ones
+    "/etc/ssl/ca-bundle.pem",  # openSUSE
+    "/var/lib/ca-certificates/ca-bundle.pem",  # openSUSE
+    "/etc/ssl/cert.pem",  # Alpine, and others
+)
+
+
+def _linux_trust() -> dict[str, ssl.SSLContext]:
+    """The distribution's own certificates. None found is Python's own answer, which still checks."""
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return {}  # somebody has said where theirs are, and Python listens to that
+    for place in LINUX_CERTIFICATES:
+        try:
+            context = ssl.create_default_context(cafile=place)
+        except (OSError, ssl.SSLError):
+            continue
+        if context.cert_store_stats()["x509_ca"]:
+            return {"context": context}
+    return {}
+
+
+def _trust() -> dict[str, ssl.SSLContext]:
+    """macOS: the certificates to check a server against, for a Python with none.
+
+    The Python a Mac build is made from has no list of its own, so every https
+    address fails and the person is told to check their internet. The Mac's own
+    list is used instead. Checking is never turned off.
+    """
+    if sys.platform == "linux":
+        return _linux_trust()
+    if sys.platform != "darwin" or ssl.get_default_verify_paths().cafile is not None:
+        return {}
+    return {"context": ssl.create_default_context(cafile=MAC_CERTIFICATES)}
+
+
 def fetch_bytes(
     url: str,
     cap: int,
@@ -105,7 +152,7 @@ def fetch_bytes(
         raise FeedProblem("That address is not one Goldwing fetches from.")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout, **_trust()) as response:
             if not host_allowed(response.geturl()):
                 raise FeedProblem("The download was sent somewhere Goldwing does not fetch from.")
             total = _named_length(response)
@@ -181,7 +228,7 @@ def parse_feed(
         raise FeedProblem("The release feed names a version Goldwing does not read.")
     block = (feed.get("platforms") or {}).get(PLATFORM)
     if not isinstance(block, dict):
-        raise FeedProblem("The release feed has nothing for Windows.")
+        raise FeedProblem("The release feed has nothing for this computer.")
     url = str(block.get("url", ""))
     if not host_allowed(url):
         raise FeedProblem("The release feed points somewhere Goldwing does not fetch from.")

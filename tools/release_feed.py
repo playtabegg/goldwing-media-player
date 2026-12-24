@@ -19,11 +19,10 @@ What it does, in order, and it stops at the first thing that is wrong:
 5. Signs it (``latest.json.minisig``).
 6. Reads everything back from disk and verifies it with the public key:
    a missing or stale signature is a hard abort, never a warning.
-7. Prints the upload order: signature files first, then the feed, then the
-   installer, so no client ever sees a feed it cannot verify.
+7. Prints the four files of its own that go into the draft release.
+   ``RELEASING.md`` has the whole list, with the files for a Mac and Linux.
 
-Uploads are a person's act (``gh release upload`` or the R2 console); this
-tool writes a folder.
+Uploads are a person's act; this tool writes a folder.
 """
 
 from __future__ import annotations
@@ -244,7 +243,7 @@ def publish(
     digest = sha256_file(staged)
     size = staged.stat().st_size
     hash_path = out_dir / f"{staged.name}.sha256"
-    hash_path.write_text(f"{digest}  {staged.name}\n", encoding="utf-8")
+    hash_path.write_text(f"{digest}  {staged.name}\n", encoding="utf-8", newline="\n")
 
     artifact_sig = wti_minisign.sign_bytes(
         staged.read_bytes(), key_id, seed, f"timestamp:0\tfile:{staged.name}"
@@ -373,9 +372,9 @@ def main(argv: list[str] | None = None) -> int:
     digest = sha256_file(paths["artifact"])
     print(f"feed      {paths['feed']}")
     print(f"sha256    {digest}")
-    print("\nUpload in this order (signatures first, installer last):")
+    print("\nThese four go into the draft release, with the Mac and Linux files (RELEASING.md, step 6):")
     # The installer signature is embedded in latest.json. Its .sig file is
-    # local verification material, not a fifth public release asset.
+    # local verification material, not a public release asset.
     order = ["feed_sig", "feed", "hash", "artifact"]
     for key in order:
         print(f"  {paths[key].name}")

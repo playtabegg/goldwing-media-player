@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..formats import clpi, index_bdmv, mpls
+from ..litter import spelled
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,8 @@ def _describe_entry(name: str, entry: index_bdmv.IndexEntry) -> Line:
 
 def inspect_bdmv(root: Path) -> Report:
     """Everything the disc's files say, whether or not it will play."""
-    bdmv = root / "BDMV" if (root / "BDMV").is_dir() else root
+    inside = spelled(root, "BDMV")
+    bdmv = inside if inside.is_dir() else root
     report = Report(root=root)
 
     try:
@@ -122,8 +124,8 @@ def inspect_bdmv(root: Path) -> Report:
                 f"{len(objects)}."
             )
 
-    playlists = mpls.read_all(bdmv / "PLAYLIST")
-    clips = clpi.read_all(bdmv / "CLIPINF")
+    playlists = mpls.read_all(spelled(bdmv, "PLAYLIST"))
+    clips = clpi.read_all(spelled(bdmv, "CLIPINF"))
     if not playlists:
         report.problems.append("There are no readable playlists on this disc.")
 
@@ -177,7 +179,7 @@ def inspect_bdmv(root: Path) -> Report:
                 tone="note" if info.has_interactive_graphics else "ok",
             )
         )
-        stream_file = bdmv / "STREAM" / f"{clip_id}.m2ts"
+        stream_file = spelled(bdmv, "STREAM", f"{clip_id}.m2ts")
         if not stream_file.is_file():
             report.problems.append(f"{clip_id}.clpi has no matching {clip_id}.m2ts.")
     report.lines.append(Line("CLIPINF", f"{len(clips)} clips", children=tuple(clip_lines)))

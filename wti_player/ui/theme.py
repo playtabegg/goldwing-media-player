@@ -14,6 +14,7 @@ Windows has always had.
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,6 +80,14 @@ def mark_pixmap(size: int):
     pixmap = QPixmap(str(MARK_FILE))
     if pixmap.isNull():
         return None
+    if sys.platform in ("darwin", "linux"):
+        from PyQt6.QtCore import QSize
+
+        from . import icons, sharp
+
+        return sharp.scaled(
+            pixmap, QSize(size, size), Qt.AspectRatioMode.KeepAspectRatio, icons.device_pixel_ratio()
+        )
     return pixmap.scaled(
         size,
         size,
@@ -141,7 +150,7 @@ DISPLAY = "Playfair Display"
 #: Everything else a person reads.
 UI = "Outfit"
 #: Paths, PIDs, anything that is data rather than prose.
-MONO = "Consolas"
+MONO = {"darwin": "Menlo", "linux": "DejaVu Sans Mono"}.get(sys.platform, "Consolas")
 
 #: Outfit's word space is tight: at 11px and below it rounds to two device
 #: pixels and "3 chapters" reads as one word. Sentence-case interface text
@@ -189,6 +198,35 @@ class FontReport:
         return "Typefaces missing: " + ", ".join(self.missing)
 
 
+def _offer_to_fontconfig() -> None:
+    """Linux: hand the bundled typefaces to fontconfig, before Qt first asks it what there is.
+
+    Each of them is one file with every weight inside. Given such a file by
+    itself, Qt on Linux knows only the weight it starts at, which for Outfit is
+    the thinnest there is, and all of Goldwing was set in hairlines. Fontconfig
+    knows all the weights, and Qt believes fontconfig. Qt asks once, and may do
+    so while the application is being made, so this runs when this file is
+    first read.
+    """
+    import ctypes
+
+    try:
+        add = ctypes.CDLL("libfontconfig.so.1").FcConfigAppFontAddFile
+    except (OSError, AttributeError):
+        return  # load_fonts has another way
+    add.argtypes, add.restype = [ctypes.c_void_p, ctypes.c_char_p], ctypes.c_int
+    for path in sorted(FONT_DIR.glob("*.ttf")):
+        add(None, os.fsencode(path))
+    # The file does not call itself bold, so Qt would thicken a weight that
+    # is bold already. Programs started from here do not get this from us:
+    # see wti_player/outside.py.
+    os.environ.setdefault("QT_NO_SYNTHESIZED_BOLD", "1")
+
+
+if sys.platform == "linux":
+    _offer_to_fontconfig()
+
+
 def load_fonts() -> FontReport:
     """Register the bundled typefaces with Qt.
 
@@ -198,6 +236,8 @@ def load_fonts() -> FontReport:
     """
     from PyQt6.QtGui import QFontDatabase
 
+    if sys.platform == "linux" and {DISPLAY, UI} <= set(QFontDatabase.families()):
+        return FontReport((DISPLAY, UI), ())
     families: list[str] = []
     missing: list[str] = []
     for path in sorted(FONT_DIR.glob("*.ttf")):
@@ -244,16 +284,12 @@ def mono_font(size: int):
 
 
 def tabular(font):
-    """Fix the digits to one width, so a running timecode does not shuffle."""
+    """Fix the digits to one width, so times in a column line up."""
     from PyQt6.QtGui import QFont
 
     font.setStyleStrategy(QFont.StyleStrategy.PreferDefault)
-    features = getattr(font, "setFeature", None)
-    if features is not None:  # Qt 6.7+
-        try:
-            font.setFeature("tnum", 1)
-        except Exception:  # a font without the feature is not an error
-            pass
+    if hasattr(font, "setFeature"):  # from Qt 6.7
+        font.setFeature(QFont.Tag("tnum"), 1)
     return font
 
 
@@ -636,3 +672,8 @@ QListWidget:focus {{
     border-radius: {RADIUS}px;
 }}
 """
+
+if sys.platform == "linux":
+    # Elsewhere a dialog's buttons are words. Qt puts pictures of its own on
+    # them on Linux, and they are from another program's drawer.
+    STYLESHEET += "\nQDialogButtonBox { dialogbuttonbox-buttons-have-icons: 0; }\n"

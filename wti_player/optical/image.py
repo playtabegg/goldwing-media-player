@@ -76,6 +76,31 @@ def peek_image(path: Path | str) -> ImagePeek:
     return ImagePeek(kind=kind, label=_iso_volume_label(blob), ours=_ours_in(blob))
 
 
+def _as_a_folder(name: str) -> tuple[bytes, ...]:
+    """How a disc's own table writes a folder's name: the length or the kind of letters goes first.
+
+    The letters alone turn up in the middle of films.
+    """
+    plain = name.encode("ascii")
+    return bytes([len(plain)]) + plain, b"\x08" + plain, b"\x10" + name.encode("utf-16be")
+
+
+def names_a_lock(path: Path) -> bool | None:
+    """Does the table of this Blu-ray image name an AACS folder?
+
+    For an image that would not open as a disc. One that opens is asked properly.
+    None when the table is not where it can be seen, and then nobody knows.
+    """
+    try:
+        with path.open("rb") as handle:
+            start = handle.read(OURS_SCAN_BYTES)
+    except OSError:
+        return None
+    if any(name in start for name in _as_a_folder("AACS")):
+        return True
+    return False if any(name in start for name in _as_a_folder("BDMV")) else None
+
+
 def _ours_in(blob: bytes) -> bool:
     """The factory's own fingerprints, not a guess from 'this is a game'."""
     needles = (

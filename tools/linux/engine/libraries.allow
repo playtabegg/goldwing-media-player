@@ -1,0 +1,36 @@
+# The libraries VLC is built with, by the names of VideoLAN's recipes
+# (contrib/src). Nothing else is built: what one of these needs and is not
+# here must come from the system, or the build stops.
+#
+# From the system of the person's computer, linked and never packed:
+# fontconfig, freetype and zlib.
+
+aribb24       # Japanese subtitles, in recorded television
+ass           # subtitles with styles
+bluray        # Blu-ray, changed: see patches/
+dav1d         # AV1
+dvbpsi        # the tables in an M2TS file
+ebml          # for matroska
+faad2         # AAC
+ffmpeg        # nearly every picture and sound
+flac
+fribidi       # text from right to left
+gsm           # for ffmpeg, which VideoLAN builds with it
+harfbuzz      # the shapes of letters that join
+jpeg
+kate          # subtitles in Ogg
+libplacebo    # colours in the OpenGL output
+libxml2       # a Blu-ray's name, for bluray
+mad           # MP3 and MP2
+matroska      # MKV
+mpg123        # MP3
+ogg
+openjpeg      # asked for by VideoLAN's recipe for ffmpeg. None of it ends up in the engine
+opus
+png
+samplerate    # changing the sample rate
+speex
+speexdsp      # changing the sample rate
+theora
+utfcpp        # for ebml, headers only
+vorbis

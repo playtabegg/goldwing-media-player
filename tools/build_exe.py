@@ -21,10 +21,18 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
+from importlib import metadata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fetch_vlc
+import licence_notice
+import mac_parts
+import win_parts
 
 from wti_player.version import APP_NAME, PUBLISHER, VERSION
 
@@ -33,7 +41,7 @@ DIST = REPO / "dist"
 BUILD = REPO / "build"
 VENDOR_VLC = REPO / "vendor" / "vlc"
 
-#: VLC plugin folders the Player actually uses. Shipping all 363 plugins adds
+#: VLC plugin folders the Player actually uses. Shipping all 360 plugins adds
 #: ~90 MB of decoders for formats no disc carries, and pulls in plugins whose
 #: licences we would then have to account for one by one.
 PLUGIN_GROUPS = (
@@ -68,7 +76,12 @@ PLUGIN_EXCLUDES = frozenset(
         "libtwolame_plugin.dll",
         "libaom_plugin.dll",
         "libvpx_plugin.dll",
-        "libschroedinger_plugin.dll",
+        # teletext, which no disc has. Two of zvbi's source files are under
+        # version 2 of the GPL only, and that does not go with version 3.
+        "libzvbi_plugin.dll",
+        # unscrambles Japanese broadcasts with a smart card. No disc needs it,
+        # and nothing that opens a lock ships. The Mac apps have none either.
+        "libaribcam_plugin.dll",
         # network and capture — a disc player opens discs. The list used to
         # say this and name six; forty were shipping anyway, including a
         # screen recorder, a DVB tuner, an RTSP *server*, a last.fm
@@ -122,15 +135,13 @@ PLUGIN_EXCLUDES = frozenset(
         "libfluidsynth_plugin.dll",
         "libcaca_plugin.dll",
         "libflaschen_plugin.dll",
-        "libsdl_image_plugin.dll",
         # --- GPL-only plugins ---
-        # These thirteen carry the GNU General Public License with no LGPL
+        # These twelve carry the GNU General Public License with no LGPL
         # option, while the notice we ship says libVLC is under the LGPL. A
         # disc player needs none of them, so the honest fix is to remove
-        # them rather than to reword the sentence. (libavcodec is a separate
-        # matter: VideoLAN configures ffmpeg with --enable-gpl, so the
-        # decoder itself is GPL and cannot be dropped — the notice says so.)
-        "libaccess_realrtsp_plugin.dll",
+        # them rather than to reword the sentence. (Yadif, libmad, FAAD2 and
+        # libpostproc are under the GPL inside plugins that say LGPL. Those
+        # are needed, and the notice names them.)
         "libmpc_plugin.dll",
         "libvod_rtsp_plugin.dll",
         "librotate_plugin.dll",
@@ -214,6 +225,9 @@ MARK_DEST = "wti_player/ui/marks"
 #: nobody can find is not one that shipped.
 LICENCE_DEST = "licences"
 
+#: What the notice is called.
+NOTICE = "LICENSE-NOTICE.txt"
+
 #: The icon Windows shows in the taskbar, the Alt-Tab card and the installer.
 #: Drawn by tools/make_icon.py. Without it a build wears PyInstaller's mark,
 #: which belongs to somebody else's project.
@@ -256,14 +270,97 @@ def licence_datas() -> list[tuple[str, str]]:
     stops the build rather than warning.
     """
     folder = REPO / "licences"
-    files = sorted(folder.glob("*.txt"))
-    if not files:
-        raise SystemExit(f"no licence texts in {folder}. The build will not ship without them.")
+    libraries = folder / mac_parts.TEXTS
+    files, inside = sorted(folder.glob("*.txt")), sorted(libraries.glob("*.txt"))
+    for where, found in ((folder, files), (libraries, inside)):
+        if not found:
+            raise SystemExit(f"no licence texts in {where}. The build will not ship without them.")
     out = [(str(path), LICENCE_DEST) for path in files]
-    notice = REPO / "dist" / "LICENSE-NOTICE.txt"
+    out += [(str(path), f"{LICENCE_DEST}/{mac_parts.TEXTS}") for path in inside]
+    notice = REPO / "dist" / NOTICE
     if notice.is_file():
         out.append((str(notice), "."))
     return out
+
+
+def installed_licence_datas(folder: Path) -> list[tuple[str, str]]:
+    """The licences that come with the copies being packed, under the names the notice gives them.
+
+    They are not in the repository. The ones on this desk are always the right
+    ones, because the parts themselves are packed from here too.
+    """
+    # The installer for Windows puts Python's beside python.exe. Others keep it with the library.
+    texts = {"Python-LICENSE.txt": next(
+        (path for path in (Path(sys.base_prefix) / "LICENSE.txt", Path(sysconfig.get_path("stdlib")) / "LICENSE.txt")
+         if path.is_file()), Path("LICENSE.txt"),
+    )}
+    for name, package, called in (("PyQt6-sip", "PyQt6-sip", "LICENSE"), ("PyInstaller", "pyinstaller", "COPYING")):
+        for item in metadata.files(package) or ():
+            if item.name.upper().startswith(called):
+                texts[f"{name}-{called}.txt"] = Path(str(item.locate()))
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for name in licence_notice.WINDOWS_LICENCE_FILES:
+        if name not in texts or not texts[name].is_file():
+            raise SystemExit(f"{name} was not found. The build will not ship without it.")
+        shutil.copyfile(texts[name], folder / name)
+        out.append((str(folder / name), LICENCE_DEST))
+    return out
+
+
+def python_modules(program: Path) -> set[str]:
+    """The names of the Python modules inside the built EXE."""
+    # Here, because only a Python that builds has PyInstaller.
+    from PyInstaller.archive.readers import CArchiveReader
+
+    archive = CArchiveReader(str(program))
+    return set(archive.open_embedded_archive(next(name for name in archive.toc if name.startswith("PYZ"))).toc)
+
+
+def unaccounted(folder: Path, modules: set[str]) -> list[str]:
+    """What the notice does not say about the program in ``folder``, or says and is not so."""
+    carried, wrong = win_parts.look_through(folder)
+    wrong += win_parts.not_packed(carried)
+    wrong += blu_ray_reader_wrong(folder)
+    wrong += mac_parts.packages_unaccounted(
+        modules, sys.stdlib_module_names, win_parts.PACKAGES, win_parts.HERE,
+    )
+    if metadata.version("python-vlc") != win_parts.PYTHON_VLC:
+        wrong.append(f"This python-vlc is not {win_parts.PYTHON_VLC}, whose source {NOTICE} leads to")
+    internal = folder / "_internal"
+    wrong += mac_parts.texts_missing(internal / LICENCE_DEST, win_parts.everything(), win_parts.PARTS)
+    notice = internal / NOTICE
+    if not notice.is_file() or notice.read_text(encoding="utf-8") != licence_notice.notice():
+        wrong.append(f"The program does not carry the {NOTICE} of this build")
+    return wrong
+
+
+def blu_ray_reader_wrong(folder: Path) -> list[str]:
+    """What the notice says about the one file of VLC's that we change has to be so."""
+    name = Path(fetch_vlc.BLU_RAY_READER).name
+    if [hashlib.sha256(found.read_bytes()).hexdigest() for found in folder.rglob(name)] == [fetch_vlc.READER_MENDED]:
+        return []
+    return [f"{name} is not the mended one. Run: python tools/fetch_vlc.py --force"]
+
+
+def account_for(folder: Path, modules: set[str]) -> None:
+    """Stop the build, and keep the program out of ``dist``, unless the notice fits what was packed."""
+    wrong = unaccounted(folder, modules)
+    if not wrong:
+        return
+    refused = BUILD / "refused"
+    if refused.exists():
+        shutil.rmtree(refused)
+    refused.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(folder), str(refused))
+    for older in (*folder.parent.glob("Player-*.zip"), *folder.parent.glob("*-Setup-*.exe")):
+        if VERSION in older.name:
+            # From a build before this one, and it looks like this one.
+            shutil.move(str(older), str(refused / older.name))
+    raise SystemExit(
+        "Refusing this build. The licences are not all accounted for:\n  " + "\n  ".join(wrong)
+        + f"\nThe program is in {refused}, to look at and not to hand out."
+    )
 
 
 def build_stamp_text() -> str:
@@ -350,6 +447,7 @@ def write_spec(path: Path, *, onefile: bool) -> Path:
     print(f"build stamp {stamp}")
     datas = ",\n        ".join(
         repr(pair) for pair in vlc_datas() + font_datas() + mark_datas() + licence_datas()
+        + installed_licence_datas(BUILD / "licences")
     )
     # Resolved here and written into the spec as literals. PyInstaller execs
     # the spec in its own namespace, so a name from this module is not in
@@ -371,8 +469,9 @@ a = Analysis(
     hiddenimports=["vlc"],
     hookspath=[],
     runtime_hooks=[],
-    # The Player has no use for these, and they are large.
-    excludes=["tkinter", "numpy", "matplotlib", "PyQt5", "PySide6", "test", "unittest"],
+    # The Player has no use for these, and they are large. "distro" is small:
+    # python-vlc asks it for the name of a Linux.
+    excludes=["tkinter", "numpy", "matplotlib", "PyQt5", "PySide6", "test", "unittest", "distro"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
@@ -453,6 +552,8 @@ def main(argv: list[str] | None = None) -> int:
             if folder.exists():
                 shutil.rmtree(folder)
 
+    # The program is packed with the notice that lies in dist, so put today's there.
+    licence_notice.main([])
     spec = write_spec(REPO / "tools" / "player.spec", onefile=args.onefile)
     print(f"spec -> {spec}")
 
@@ -461,11 +562,11 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         # Qt uses the Windows ICU interface. An unrelated ICU DLL on PATH
         # (for example a document converter's runtime) has the same filename
-        # but incompatible exports. Resolve OS DLLs from Windows first.
-        windows_root = Path(build_env.get("SystemRoot", r"C:\Windows"))
-        build_env["PATH"] = os.pathsep.join(
-            [str(windows_root / "System32"), str(windows_root), build_env.get("PATH", "")]
-        )
+        # but incompatible exports. PyInstaller also takes whatever Windows DLL
+        # it finds on PATH and not in System32: a Java there once put 43 of its
+        # own files into the program. So it sees Windows, and nothing else.
+        windows_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        build_env["PATH"] = os.pathsep.join([str(windows_root / "System32"), str(windows_root)])
     result = subprocess.run(
         [
             sys.executable, "-m", "PyInstaller",
@@ -497,8 +598,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
             freed = prune(internal)
             print(f"pruned {freed / 1_048_576:.1f} MB the Player does not use")
+        account_for(DIST / "Player", python_modules(DIST / "Player" / "Player.exe"))
+        print("every file in the program is in the licence notice")
     else:
         print("one-file build: nothing to prune (the excludes are inside the archive)")
+        print("Nobody held it against the licence notice. Do not hand it out.")
 
     if args.onefile:
         exe = DIST / "Player.exe"

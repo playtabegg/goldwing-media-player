@@ -9,6 +9,7 @@ marked ``media`` / ``engine`` and skip with a message that says what to run.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -73,12 +74,17 @@ def game_disc() -> Path:
 @pytest.fixture(scope="session")
 def libvlc():
     """The loaded ``vlc`` module, or a skip if no runtime is installed."""
-    from wti_player.engine.libvlc_loader import LibVlcNotFound, load_vlc
+    from wti_player.engine.libvlc_loader import LibVlcNotFound, RuntimeRefused, load_vlc
 
     try:
         return load_vlc()
     except LibVlcNotFound:
         pytest.skip("no VLC runtime, run: python tools/fetch_vlc.py")
+    except RuntimeRefused:
+        if sys.platform != "darwin":
+            raise
+        # A Mac with VideoLAN's own VLC.app on it and nothing fetched yet.
+        pytest.skip("the only VLC here was refused, run: python tools/fetch_vlc.py")
 
 
 @pytest.fixture(scope="session")
@@ -97,6 +103,21 @@ def hidden_surface(qapp):
     So: shown, but at a coordinate no monitor covers, and marked so it never
     takes the focus on the way there.
     """
+    if sys.platform == "darwin" and qapp.platformName() != "cocoa":
+        # Qt's screenless platform hands out window handles that are not
+        # views, and libvlc's Mac output sends messages to whatever it is given.
+        yield from _mac_view()
+        return
+    if sys.platform == "win32" and qapp.platformName() != "windows":
+        # There a handle is a small made-up number and no window at all. libvlc
+        # finds nothing to draw into, and a film without a picture never comes
+        # to its end the way one in the Player does.
+        yield from _windows_window()
+        return
+    if sys.platform.startswith("linux") and qapp.platformName() != "xcb":
+        # The same, and here libvlc opens no window of its own either.
+        yield from _x11_window()
+        return
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QWidget
 
@@ -108,6 +129,92 @@ def hidden_surface(qapp):
     yield handle
     surface.hide()
     surface.deleteLater()
+
+
+def _mac_view():
+    """A real view in a real window that is nowhere on the desktop."""
+    appkit = pytest.importorskip("AppKit", reason="needs pyobjc-framework-Cocoa")
+    import objc
+
+    appkit.NSApplication.sharedApplication()
+    window = appkit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        ((-4000, -4000), (640, 480)),
+        appkit.NSWindowStyleMaskBorderless,
+        appkit.NSBackingStoreBuffered,
+        False,
+    )
+    window.setReleasedWhenClosed_(False)
+    window.orderFrontRegardless()
+    yield objc.pyobjc_id(window.contentView())
+    window.close()
+
+
+def _windows_window():
+    """A real window that is nowhere on the desktop and never takes the focus."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]
+    user.CreateWindowExW.restype = wintypes.HWND
+    user.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.DestroyWindow.argtypes = [wintypes.HWND]
+    popup, tool_window, no_activate, show_without_activating = 0x80000000, 0x80, 0x08000000, 4
+    handle = user.CreateWindowExW(
+        tool_window | no_activate, "Static", "Goldwing test", popup,
+        -4000, -4000, 640, 480, None, None, None, None,
+    )
+    assert handle, ctypes.WinError(ctypes.get_last_error())
+    user.ShowWindow(handle, show_without_activating)
+    yield int(handle)
+    user.DestroyWindow(handle)
+
+
+def _x11_window():
+    """The same in X11. ``xvfb-run`` lends a screen where there is none."""
+    import ctypes
+
+    class Screens(ctypes.Structure):
+        # The number of the root window is the first thing about a screen.
+        _fields_ = [
+            ("root", ctypes.POINTER(ctypes.c_uint32)), ("rem", ctypes.c_int), ("index", ctypes.c_int)
+        ]
+
+    xcb = ctypes.CDLL("libxcb.so.1")
+    pointer, number, small = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint16
+    for name, result, takes in (
+        ("xcb_connect", pointer, [ctypes.c_char_p, pointer]),
+        ("xcb_connection_has_error", ctypes.c_int, [pointer]),
+        ("xcb_get_setup", pointer, [pointer]),
+        ("xcb_setup_roots_iterator", Screens, [pointer]),
+        ("xcb_generate_id", number, [pointer]),
+        ("xcb_create_window", number, [
+            pointer, ctypes.c_uint8, number, number, ctypes.c_int16, ctypes.c_int16,
+            small, small, small, small, number, number, pointer,
+        ]),
+        ("xcb_map_window", number, [pointer, number]),
+        ("xcb_flush", ctypes.c_int, [pointer]),
+        ("xcb_disconnect", None, [pointer]),
+    ):
+        function = getattr(xcb, name)
+        function.restype, function.argtypes = result, takes
+    connection = xcb.xcb_connect(None, None)
+    if xcb.xcb_connection_has_error(connection):
+        xcb.xcb_disconnect(connection)
+        pytest.skip("needs an X11 screen, run: xvfb-run -a python -m pytest")
+    root = xcb.xcb_setup_roots_iterator(xcb.xcb_get_setup(connection)).root[0]
+    window = xcb.xcb_generate_id(connection)
+    # Nobody's desktop arranges a window with this set, and none gives it the focus.
+    let_alone, yes = 512, (number * 1)(1)
+    xcb.xcb_create_window(connection, 0, window, root, -4000, -4000, 640, 480, 0, 0, 0, let_alone, yes)
+    xcb.xcb_map_window(connection, window)
+    xcb.xcb_flush(connection)
+    yield window
+    xcb.xcb_disconnect(connection)
 
 
 @pytest.fixture
@@ -123,6 +230,14 @@ def engine(libvlc, hidden_surface):
     made.set_video_window(hidden_surface)
     yield made
     made.release()
+
+
+@pytest.fixture
+def pages_dvd() -> Path:
+    path = GENERATED / "dvd_pages_disc"
+    if not (path / "VIDEO_TS" / "VTS_01_0.VOB").is_file():
+        pytest.skip("run: python tools/make_fixtures.py")
+    return path
 
 
 @pytest.fixture
@@ -174,3 +289,14 @@ def _isolated_qsettings(tmp_path_factory: pytest.TempPathFactory) -> None:
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(root))
     QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(root))
+
+
+@pytest.fixture(autouse=True)
+def _a_fresh_set_of_disc_images():
+    """Closing a window closes the program's disc images, for good. A test is not a program."""
+    yield
+    from wti_player.optical import linux_images, mac_images, win_images
+
+    for images in (linux_images, mac_images, win_images):
+        if images._shared is not None and images._shared.closed:
+            images._shared = None

@@ -21,14 +21,21 @@ The shape of it, and why:
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
+from .. import repairs
 from ..engine.base import MediaTarget, NavAction
+from ..formats import dvd_vm as vm
 from . import menu as menu_reader
 from .menu import DVD_HEIGHT, DVD_WIDTH, DiscMenu
 from .navigator import Action
+from .walker import Page
+
+#: A menu's video that is over sooner than this is one picture, held.
+A_STILL_SECONDS = 1.0
 
 
 class MenuHost(Protocol):
@@ -47,6 +54,20 @@ class MenuHost(Protocol):
     def use_memory_output(
         self, width: int, height: int, on_frame: Callable[[], None]
     ) -> memoryview: ...
+
+
+class _Frames:
+    """Who is told when a picture lands. It outlives a page: the engine has it."""
+
+    def __init__(self) -> None:
+        self.tell: Callable[[], None] = _nobody
+
+    def landed(self) -> None:
+        self.tell()
+
+
+def _nobody() -> None:
+    pass
 
 
 class MenuSession:
@@ -69,7 +90,8 @@ class MenuSession:
         self.height = height
         self.menu: DiscMenu | None = None
         self._buffer: memoryview | None = None
-        self._on_frame: Callable[[], None] = lambda: None
+        self._began = 0.0
+        self._frames = _Frames()
 
     # -- coming and going --------------------------------------------------
 
@@ -88,7 +110,7 @@ class MenuSession:
         signal, and no more.
         """
         found = menu_reader.read(root, title_set=title_set, kind=kind)
-        if found is None:
+        if not isinstance(found, DiscMenu):
             return None
         return self.start_with(found, on_frame=on_frame)
 
@@ -97,24 +119,98 @@ class MenuSession:
     ) -> DiscMenu:
         """Start a menu somebody else already read (off the interface's thread)."""
         self.menu = found
-        self._on_frame = on_frame or (lambda: None)
+        if repairs.ON:
+            self.height = found.lines
+        self._frames.tell = on_frame or _nobody
         self._buffer = self.engine.use_memory_output(
-            self.width, self.height, self._frame_landed
+            self.width, self.height, self._frames.landed
         )
-        self.engine.open(MediaTarget.dvd_title([found.vob]))
-        self.engine.play()
+        self._play()
         return found
+
+    def can_turn_to(self, found: DiscMenu) -> bool:
+        """Can ``found`` be shown in the buffer that is there already?"""
+        return self.menu is not None and self._buffer is not None and self.height == found.lines
+
+    def turned_to(self, found: DiscMenu) -> MenuSession:
+        """Another page of the same menus, in a session of its own.
+
+        It takes the engine and the buffer over, and this one is done. The
+        picture that is up stays there until the first new one lands.
+        """
+        after = MenuSession(self.engine, width=self.width, height=self.height)
+        after._buffer, self._buffer = self._buffer, None
+        after._frames, self._frames = self._frames, after._frames
+        after.menu, self.menu = found, None
+        after._play()
+        return after
+
+    def _play(self) -> None:
+        assert self.menu is not None
+        self._began = time.monotonic()
+        page = self.menu.page
+        self.engine.open(
+            MediaTarget.dvd_title([self.menu.vob])
+            if page is None
+            else MediaTarget.dvd_page(self.menu.vob, page.sectors)
+        )
+        self.engine.play()
+
+    def go_round(self) -> None:
+        """The menu's own video ran out. Start it again, with the same button lit.
+
+        A video that is over in no time is a still picture. The surface has it
+        already, and it is left there.
+        """
+        if self.menu is not None and time.monotonic() - self._began > A_STILL_SECONDS:
+            self._play()
+
+    @property
+    def page(self) -> Page | None:
+        """The page that is up, when the disc's tables were followed to it."""
+        return self.menu.page if self.menu is not None else None
+
+    @property
+    def memory(self) -> vm.Registers | None:
+        """What the disc remembers. A copy of it, to be written in."""
+        if self.menu is None or self.menu.page is None:
+            return None
+        return self.menu.navigator.registers.copy()
+
+    def remember(self, registers: vm.Registers, *, since: vm.Registers | None = None) -> None:
+        """The disc's commands have run, and this is what they wrote down.
+
+        ``since`` is what they started from. The button may have been moved
+        meanwhile, and then it stays where it is unless they named one, or the
+        page itself says which is lit each time it begins.
+        """
+        if self.menu is None:
+            return
+        navigator, button = self.menu.navigator, vm.SPRM_HIGHLIGHTED_BUTTON
+        named = since is None or registers.system[button] != since.system[button]
+        lit = navigator.registers.system[button]
+        navigator.registers.general[:] = registers.general
+        navigator.registers.system[:] = registers.system
+        if named:
+            navigator.light_what_is_remembered()
+        else:
+            navigator.registers.system[button] = lit
 
     def stop(self) -> None:
         """Take the menu down. Whatever plays next gets a clean engine."""
         self.menu = None
         self._buffer = None
-        self._on_frame = lambda: None
+        self._frames.tell = _nobody
         self.engine.stop()
 
     @property
     def active(self) -> bool:
         return self.menu is not None
+
+    @property
+    def has_its_picture(self) -> bool:
+        """Is what the buffer holds this page's own, and not the last one's still?"""
+        return getattr(self.engine, "picture_is_new", True)
 
     @property
     def buffer(self) -> memoryview | None:
@@ -156,16 +252,16 @@ class MenuSession:
             if highlight is not None
             else None
         )
-        return {
+        shown: dict[str, object] = {
             "navigator": self.menu.navigator,
             "subpicture": self.menu.subpicture,
             "chain_palette": list(self.menu.palette),
             "highlight_palette": colours.selected_palette if colours else None,
             "highlight_alpha": colours.selected_alpha if colours else None,
         }
-
-    def _frame_landed(self) -> None:
-        self._on_frame()
+        if self.menu.page is not None:
+            shown["shape"] = 16 / 9 if self.menu.widescreen else 4 / 3
+        return shown
 
 
 __all__ = ["MenuHost", "MenuSession"]

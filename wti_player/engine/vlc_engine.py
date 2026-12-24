@@ -9,19 +9,30 @@ spike learned lives here as behaviour rather than as a comment somewhere:
   because the ``va_list`` it hands the callback cannot be read through
   ``ctypes`` on Windows and trying takes the process down;
 * hardware decoding is on by default and can be turned off, because a menu
-  overlay cannot always be blended onto a hardware surface.
+  overlay cannot always be blended onto a hardware surface;
+* a Blu-ray with no menu of its own runs out without telling anyone, so its
+  end is looked for: :mod:`.ending` says how;
+* what reads a file is named, never guessed, because one of the guesses is a
+  playlist that sends the engine to an address
+  (:attr:`~wti_player.engine.base.MediaTarget.reader_options`);
+* on a Mac, nothing that can wait for the video output is ever called from the
+  main thread. :mod:`.lane` says why, and holds the thread that does it.
 """
 
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
+from typing import NamedTuple
 
+from .. import repairs, strings
 from .base import (
     AudioCdInfo,
     CdTrack,
@@ -34,12 +45,47 @@ from .base import (
     PlaybackState,
     Track,
 )
-from .libvlc_loader import RuntimeRefused, has_plugin, load_vlc
+from .clock import CarriedClock
+from .ending import EndWatch
+from .lane import Lane, turn_main_loop
+from .libvlc_loader import RuntimeRefused, has_plugin, load_vlc, refuse_strangers
+from .pieces import Pieces, media_of
 
 #: How many sets of memory-output callbacks to hold on to. The one in
 #: use, and the one a vout may still be finishing with. Any more is a
 #: leak: each set owns a full frame buffer, 1.4 MB at menu size.
 KEPT_FRAME_CALLBACKS = 2
+#: And of the callbacks it reads a menu's page through.
+KEPT_READ_CALLBACKS = 4
+
+#: How far libvlc's length of a DVD's title may be from the disc's own, and one
+#: second in two thousand on top of it. In milliseconds.
+CLOCKS_AGREE_MS = 500
+
+#: What libvlc takes off its place in a DVD's film: it reads this far ahead of
+#: what plays. It is what a source without a wish of its own is given.
+READ_AHEAD_MS = 300
+
+#: So many jumps can be under way at once, from a key that is held down.
+MANY = 50
+
+#: How far a film may play on before libvlc turns to a jump. It says the time
+#: four times a second, from the same thread.
+STILL_BEFORE_MS = 500
+
+#: The longest that a jump may take, in seconds of play. libvlc's time can stand
+#: still where a second video begins, and then nothing says that it is there.
+LONGEST_JUMP_S = 5.0
+
+#: libvlc's time may be this far outside of what the tables say about the same
+#: place. More, and the title has a second video whose clock starts again. Next
+#: chapter looks a second ahead, and has to find the next one then too.
+CLOCK_IS_WRONG_MS = 900
+
+#: How long closing the Player waits for a Mac's video output to come down.
+#: It takes a tenth of a second; a disc that has stopped answering can take
+#: for ever, and the Player still has to be able to close.
+RELEASE_WAIT = 5.0
 
 #: Bits ``libvlc_title_description_t.flags`` uses.
 _TITLE_MENU = 0x01
@@ -66,8 +112,57 @@ _NAVIGATE = {
 }
 
 
+class _Jump(NamedTuple):
+    """A jump in a DVD's film, and what libvlc says before it knows the time there.
+
+    First that is the time from before, which may be where the jump before this
+    one went. Then it is the share of the film times its length, which is
+    minutes off in a film that is not the same throughout. Under a pause it
+    stays that until Play.
+    """
+
+    place: int
+    befores: tuple[int, ...]
+    shares: tuple[float, ...]
+
+    def is_under_way(self, now: int, length: int) -> bool:
+        return any(
+            -READ_AHEAD_MS <= now - before <= STILL_BEFORE_MS for before in self.befores
+        ) or any(abs(now - share * length) <= 5 for share in self.shares)
+
+
 class VlcEngine:
     """Implements :class:`~wti_player.engine.base.PlaybackEngine`."""
+
+    #: A Mac's command thread. ``None`` everywhere else, where every call goes
+    #: straight to libvlc.
+    _lane: Lane | None = None
+    #: Which disc was asked for last, and which one the lane has reached. An
+    #: event that arrives while these differ is about a film already left.
+    _asked = 0
+    _reached = 0
+    #: The last answers libvlc gave, for a question asked while it is busy.
+    _last_position = 0
+    _last_duration = 0
+    _last_title = -1
+    #: Looks out for the end of the Blu-ray that is open. ``None`` for
+    #: everything else, which says so itself.
+    _end: EndWatch | None = None
+    #: How far a Blu-ray had got when it ran out. It is stopped at once, and
+    #: libvlc has forgotten by the time that anybody asks.
+    _ended_at: int | None = None
+    #: Linux: stops what turned out to play with a library that is not ours.
+    _stopping: threading.Thread | None = None
+    #: Was the last word that nothing plays? Until something starts again.
+    _refused = False
+    #: Counts the time until libvlc has found it. Only a Blu-ray needs that.
+    _clock: CarriedClock | None = None
+    #: Where a DVD's film was sent, until libvlc has the time from there.
+    _jump: _Jump | None = None
+    #: When that was, or when the film was last seen paused since then.
+    _jumped_at = 0.0
+    #: Has this DVD's title been found to be of several videos, by its time?
+    _clock_starts_again = False
 
     def __init__(
         self,
@@ -76,6 +171,12 @@ class VlcEngine:
         log_file: Path | None = None,
         extra_args: list[str] | None = None,
     ) -> None:
+        if sys.platform.startswith("linux") and log_file is None:
+            # When a Blu-ray runs out, libbluray says so thousands of times a
+            # second. A desktop writes down what a program says and has it wait
+            # meanwhile, so the loop would look like a thread at rest, and the
+            # end would never be noticed. See .ending.
+            os.environ.setdefault("BD_DEBUG_MASK", "0")
         self._vlc: ModuleType = load_vlc()
         self._hardware_decoding = hardware_decoding
         #: How the instance itself was started. The View menu's switch (1.0.3) changes the choice per disc opened;
@@ -95,6 +196,12 @@ class VlcEngine:
         # Every set of trampolines ever handed to libvlc. Kept, not replaced:
         # a vout can still be holding an older set when a new one is made.
         self._frame_callbacks: list[tuple] = []
+        #: The same, for what libvlc reads of a DVD through us.
+        self._read_callbacks: list[tuple] = []
+        #: And what it is reading now, when it does.
+        self._pieces: Pieces | None = None
+        #: Has a picture of what was opened last come into the memory output?
+        self.picture_is_new = False
 
         args = [
             "--intf", "dummy",
@@ -102,11 +209,27 @@ class VlcEngine:
             "--no-osd",
             "--no-snapshot-preview",
             "--no-stats",
-            # Update checking is compiled out of the runtime we ship, so
-            # there is no switch for it and nothing to switch off. The
-            # Player's own check runs only from the Help menu, by hand
-            # (wti_player/update), never from here and never on its own.
+            # libvlc's CD reader can ask the internet what an album is called.
+            # That is off unless somebody turns it on, and here nobody can.
+            "--no-metadata-network-access",
+            # libvlc's own check for a new VLC is asked for by VLC's window,
+            # and that is not shipped. The Player's own check runs only from
+            # the Help menu, by hand (wti_player/update), never from here and
+            # never on its own.
         ]
+        if sys.platform == "darwin":
+            # libvlc hides the pointer a second after it stops over a film,
+            # and on a Mac hiding it is for the whole screen: it would vanish
+            # on the way to a button. The window hides it, in full screen only.
+            args.append("--mouse-hide-timeout=86400000")
+        if sys.platform.startswith("linux"):
+            # Here it would hide the pointer over the film and, hearing nothing
+            # of it, never show it again.
+            args.append("--mouse-hide-timeout=86400000")
+        if (repairs.ON and sys.platform == "win32") or sys.platform.startswith("linux"):
+            # It would keep the screen on under a DVD's menu too. The window
+            # does it, for films only: see wti_player/ui/awake.py.
+            args.append("--no-disable-screensaver")
         if not hardware_decoding:
             args.append("--avcodec-hw=none")
         if log_file is not None:
@@ -129,15 +252,31 @@ class VlcEngine:
             hint = (
                 " Try again without --log."
                 if log_file is not None
-                else " Reinstalling Goldwing usually fixes this."
+                else f" {strings.fresh_copy()}"
             )
             raise EngineError("Goldwing's video engine would not start." + hint)
+        refuse_strangers()
         self._instance = instance
+        if sys.platform.startswith("linux"):
+            # The desktop's sound settings list every program that plays. Without
+            # this they say "VLC media player", with VLC's icon.
+            from ..ui.x11 import DESKTOP_FILE
+            from ..version import APP_NAME, VERSION
+
+            self._vlc.libvlc_set_user_agent(instance, APP_NAME.encode(), APP_NAME.encode())
+            self._vlc.libvlc_set_app_id(instance, DESKTOP_FILE.encode(), VERSION.encode(), DESKTOP_FILE.encode())
         self._log_handle: int | None = None
         if log_file is not None:
             self._log_to_file(log_file)
         self._player = instance.media_player_new()
+        if sys.platform.startswith("linux"):
+            # The pointer and the keys are the window's, and X11 gives a click to
+            # one of two that ask. The window tells libvlc: ui/film_pointer.py.
+            self._player.video_set_mouse_input(False)
+            self._player.video_set_key_input(False)
         self._attach_events()
+        if sys.platform == "darwin":
+            self._lane = Lane()
 
     def _log_to_file(self, path: Path) -> None:
         """Point libvlc's own diagnostics at ``path``.
@@ -156,14 +295,15 @@ class VlcEngine:
 
         Failing to open a log is never worth failing to start over.
         """
-        if sys.platform != "win32":
-            return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            crt = ctypes.CDLL("msvcrt")
+            # A Mac and Linux have one C runtime, which libvlc and this Python share.
+            shared = sys.platform != "win32"
+            crt = ctypes.CDLL(None) if shared else ctypes.CDLL("msvcrt")
             crt.fopen.restype = ctypes.c_void_p
             crt.fopen.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-            handle = crt.fopen(str(path).encode("mbcs", "replace"), b"a")
+            name = str(path).encode("utf-8" if shared else "mbcs", "replace")
+            handle = crt.fopen(name, b"a")
             if not handle:
                 return
 
@@ -184,12 +324,30 @@ class VlcEngine:
         if self._log_handle is None:
             return
         try:
-            crt = ctypes.CDLL("msvcrt")
+            crt = ctypes.CDLL(None) if sys.platform != "win32" else ctypes.CDLL("msvcrt")
             crt.fclose.argtypes = [ctypes.c_void_p]
             crt.fclose(ctypes.c_void_p(self._log_handle))
         except Exception:
             pass
         self._log_handle = None
+
+    # -- a Mac's command thread -------------------------------------------
+
+    def _do(self, command: Callable[[], object]) -> None:
+        """Run what somebody asked for: now, or on a Mac in its turn on the lane."""
+        if self._end is not None:
+            self._end.start_over()
+        self._in_turn(command)
+
+    def _in_turn(self, command: Callable[[], object]) -> None:
+        if self._lane is None or self._lane.here:
+            command()
+        else:
+            self._lane.put(command)  # type: ignore[arg-type]
+
+    def _may_ask(self) -> bool:
+        """May libvlc be asked a question right now without waiting on it?"""
+        return self._lane is None or self._lane.here or self._lane.ready()
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -206,13 +364,52 @@ class VlcEngine:
         for event_type, state in mapping.items():
             manager.event_attach(event_type, self._on_state, state)
         manager.event_attach(vlc.EventType.MediaPlayerEncounteredError, self._on_error)
+        if repairs.ON:
+            manager.event_attach(vlc.EventType.MediaPlayerTimeChanged, self._on_time)
+            manager.event_attach(vlc.EventType.MediaPlayerBuffering, self._on_buffering)
+
+    def _on_time(self, event: object) -> None:
+        end, clock = self._end, self._clock
+        if end is not None:
+            end.heard(int(event.u.new_time))  # type: ignore[attr-defined]
+        if clock is not None:
+            clock.heard(int(event.u.new_time))  # type: ignore[attr-defined]
+
+    def _on_buffering(self, event: object) -> None:
+        end, clock = self._end, self._clock
+        if end is not None:
+            end.heard()
+        if clock is not None:
+            clock.filled(float(event.u.new_cache))  # type: ignore[attr-defined]
 
     def _on_state(self, _event: object, state: PlaybackState) -> None:
+        if self._reached != self._asked:
+            return
+        if state is PlaybackState.OPENING:
+            self._refused = False
+        elif state is PlaybackState.ENDED and self._refused:
+            return  # A DVD that is stopped has run out too. Nobody saw it end.
+        if state not in (PlaybackState.PLAYING, PlaybackState.PAUSED):
+            self._jump = None
+        if state is PlaybackState.PLAYING and (why := self._why_not()):
+            self._refuse(why)
+            # By now libvlc has loaded all it needs for this disc. It cannot be
+            # stopped from inside one of its own calls.
+            self._stopping = threading.Thread(target=self._stop_player, daemon=True)
+            self._stopping.start()
+            return
+        if state is PlaybackState.PLAYING and self._end is not None:
+            self._end.started()
+        if self._clock is not None:
+            if state is PlaybackState.OPENING:
+                self._clock.start_over(0)  # Play after Stop does not come by open().
+            self._clock.runs(state is PlaybackState.PLAYING)
         if state is PlaybackState.PLAYING and self._state is not PlaybackState.PLAYING:
             # A disc has no titles to report until it is actually playing.
             self._titles_cache = None
             self._chapters_cache.clear()
             self._finished = False
+            self._ended_at = None
         elif state is PlaybackState.ENDED:
             # Remembered past the STOPPED that follows it, because that is
             # the state anyone asking later will see, and it is not the same
@@ -221,7 +418,50 @@ class VlcEngine:
         self._state = state
         self._emit(EngineEvent(state=state))
 
+    def _why_not(self) -> str:
+        """Linux: has a library come in that is not ours? Then nothing plays."""
+        try:
+            refuse_strangers()
+        except RuntimeRefused as refused:
+            return str(refused)
+        return ""
+
+    def _refuse(self, why: str) -> None:
+        self._refused = True
+        self._state = PlaybackState.ERROR
+        self._emit(EngineEvent(state=PlaybackState.ERROR, message=why, refused=True))
+
+    def _watch_no_more(self) -> None:
+        self._ended_at = None
+        if self._end is not None:
+            self._end.close()
+            self._end = None
+
+    def _watch_for_the_end(self, target: MediaTarget) -> None:
+        """A Blu-ray may run out and not say so. See :mod:`.ending`."""
+        self._watch_no_more()
+        if not repairs.ON or target.kind is not MediaKind.BLU_RAY:
+            return
+        self._end = EndWatch(
+            self._player,
+            put=self._in_turn,
+            playing=lambda: self._state is PlaybackState.PLAYING
+            and self._reached == self._asked,
+            over=self._ran_out,
+        )
+        self._end.start()
+
+    def _ran_out(self) -> None:
+        """Say that the film is over, then stop it, which is what ends the loop."""
+        self._finished = True
+        self._ended_at = self._time_now()
+        self._state = PlaybackState.ENDED
+        self._emit(EngineEvent(state=PlaybackState.ENDED))
+        self._stop_player()
+
     def _on_error(self, _event: object) -> None:
+        if self._reached != self._asked:
+            return
         self._state = PlaybackState.ERROR
         self._emit(
             EngineEvent(
@@ -256,9 +496,53 @@ class VlcEngine:
     def add_listener(self, listener: EngineListener) -> None:
         self._listeners.append(listener)
 
+    def _release_from_lane(self) -> bool:
+        """Take the player down on a Mac. False when it would not come down.
+
+        The main thread cannot go back to its event loop, because this is the
+        program closing, so it turns the loop by hand until the video output
+        has been let go of.
+        """
+        lane = self._lane
+        if lane is None:
+            return True
+        player, instance = self._player, self._instance
+
+        def take_down() -> None:
+            self._stop_player()
+            player.release()
+            instance.release()
+
+        # Nothing that arrives from here on is about anything on the screen.
+        self._listeners.clear()
+        self._asked += 1
+        lane.put(take_down)
+        lane.close()
+        deadline = time.monotonic() + RELEASE_WAIT
+        while not lane.idle:
+            if time.monotonic() > deadline:
+                return False
+            turn_main_loop(0.01)
+        return True
+
     def release(self) -> None:
+        if self._end is not None:
+            # On a Mac it works on the lane, and the lane sees to the order.
+            self._end.close(wait=0.0 if self._lane is not None else RELEASE_WAIT)
+            self._end = None
+        if self._lane is not None:
+            if self._release_from_lane():
+                self._close_log()
+                self._frame_callbacks.clear()
+                self._read_callbacks.clear()
+            # Otherwise the thread is still inside libvlc, with the log and
+            # the frame buffers in its hands. They go when the process does.
+            self._state = PlaybackState.IDLE
+            return
+        if self._stopping is not None:
+            self._stopping.join(RELEASE_WAIT)
         try:
-            self._player.stop()
+            self._stop_player()
             self._player.release()
             self._instance.release()
         except Exception:  # a teardown must not be the thing that fails
@@ -270,6 +554,7 @@ class VlcEngine:
         # buffers they hold can go too. release() used to leave every frame
         # buffer the process had ever made still resident.
         self._frame_callbacks.clear()
+        self._read_callbacks.clear()
         self._state = PlaybackState.IDLE
 
     # -- playback ----------------------------------------------------------
@@ -288,10 +573,18 @@ class VlcEngine:
 
     def open(self, target: MediaTarget) -> None:
         self._target = target
+        if why := self._why_not():
+            # What is on now goes too, and before it is said: that a film has
+            # stopped is not the last word here.
+            self._refused = True
+            self._watch_no_more()
+            self._stop_player()
+            self._refuse(why)
+            return
         self._finished = False
         self._titles_cache = None
         self._chapters_cache.clear()
-        media = self._instance.media_new(target.mrl)
+        media, kept = self._media_for(target)
         # Menus on, always. See the module docstring.
         media.add_option(":bluray-menu")
         media.add_option(":dvdnav-menu")
@@ -299,22 +592,103 @@ class VlcEngine:
             media.add_option(":avcodec-hw=none")
         elif not self._instance_hardware:
             media.add_option(":avcodec-hw=any")
-        for option in target.options:
+        for option in () if target.files else target.options:
             media.add_option(option)
-        self._player.set_media(media)
+        if repairs.ON:
+            for option in target.reader_options:
+                media.add_option(option)
+        self._watch_for_the_end(target)
+        carried = repairs.ON and target.kind is MediaKind.BLU_RAY
+        self._clock = CarriedClock() if carried else None
+        if self._lane is not None:
+            self._open_on_lane(media, kept)
+            return
+        self._hand_over(media, kept)
         self._state = PlaybackState.OPENING
         self._emit(EngineEvent(state=PlaybackState.OPENING))
         if self._player.play() == -1:
             self._state = PlaybackState.ERROR
             self._emit(EngineEvent(state=PlaybackState.ERROR, message=self._explain_failure()))
 
+    def _media_for(self, target: MediaTarget) -> tuple[object, tuple]:
+        """The target as libvlc takes it, and what it is read through, if by us."""
+        self._pieces = self._jump = None
+        self._clock_starts_again = False
+        if not target.files:
+            return self._instance.media_new(target.mrl), ()
+        self._pieces = Pieces(target.files, target.sectors, target.streams, target.places)
+        return media_of(self._vlc, self._instance, self._pieces)
+
+    def _hand_over(self, media: object, kept: tuple) -> None:
+        """Give libvlc the next thing to play. It waits here for the one before to stop.
+
+        As with the frame callbacks: libvlc reads the one before until then,
+        and calls into nothing if what it reads it through is gone. So only
+        what it was really given counts, and what was opened and overtaken on
+        the way here does not push out the one that is playing.
+        """
+        self._read_no_more()
+        if kept:
+            self._read_callbacks.append(kept)
+        self._player.set_media(media)
+        self.picture_is_new = False
+        del self._read_callbacks[:-KEPT_READ_CALLBACKS]
+
+    def _read_no_more(self) -> None:
+        """What is on is about to be stopped, and libvlc waits for its last read.
+
+        With a scratched disc that takes many seconds, and a second try after
+        it as many again. On Windows the whole window waits.
+        """
+        if self._read_callbacks:
+            pieces = self._read_callbacks[-1][-1]
+            pieces.unwanted = True
+
+    def _stop_player(self) -> None:
+        self._read_no_more()
+        self._player.stop()
+
+    def _open_on_lane(self, media: object, kept: tuple) -> None:
+        """The second half of :meth:`open`, on a Mac.
+
+        ``set_media`` waits for the film before it to be let go of, picture
+        and all, so it is the lane's to call.
+        """
+        self._asked += 1
+        # Until it is there, what comes is still of the one before.
+        self.picture_is_new = False
+        number = self._asked
+        self._last_position = self._last_duration = 0
+        self._last_title = -1
+        self._state = PlaybackState.OPENING
+        self._emit(EngineEvent(state=PlaybackState.OPENING))
+
+        def start() -> None:
+            if number != self._asked:
+                return  # something else was opened while this waited
+            self._hand_over(media, kept)
+            # A jump in the film before may have been under way in here while
+            # this one was opened out there.
+            self._jump = None
+            self._reached = number
+            if self._player.play() == -1:
+                self._state = PlaybackState.ERROR
+                self._emit(
+                    EngineEvent(state=PlaybackState.ERROR, message=self._explain_failure())
+                )
+
+        self._do(start)
+
     def play(self) -> None:
-        if self._finished and self._target is not None:
+        if (self._finished or self._refused) and self._target is not None:
             self.open(self._target)
             return
-        self._player.play()
+        self._do(self._player.play)
 
     def pause(self) -> None:
+        self._do(self._pause_if_playing)
+
+    def _pause_if_playing(self) -> None:
         if self._player.is_playing():
             self._player.pause()
 
@@ -332,12 +706,20 @@ class VlcEngine:
             PlaybackState.PLAYING,
             PlaybackState.PAUSED,
         ):
-            self._player.pause()
+            self._do(self._player.pause)
             return
         self.play()
 
     def stop(self) -> None:
-        self._player.stop()
+        self._ended_at = None
+        if self._lane is not None:
+            # The stop itself is on its way, not done. Whoever asks in the
+            # meantime is told what a stop means, as they are on Windows,
+            # where this call does not return until it has happened.
+            self._last_position = 0
+            if self._state.is_active:
+                self._state = PlaybackState.STOPPED
+        self._do(self._stop_player)
 
     @property
     def state(self) -> PlaybackState:
@@ -345,18 +727,117 @@ class VlcEngine:
 
     @property
     def position_ms(self) -> int:
-        return max(0, self._player.get_time())
+        if self._ended_at is not None:
+            return self._ended_at
+        if self._may_ask():
+            self._last_position = self._time_now()
+        return self._last_position
+
+    def _time_now(self) -> int:
+        if own := self._own_length():
+            return self._time_by_the_disc(own)
+        given = max(0, self._player.get_time())
+        length = self._player.get_length() if self._clock is not None else 0
+        if self._clock is None or length <= 0:
+            return given  # no Blu-ray, or a menu, which has no length and no time to show
+        # Past the length it gave, only libvlc itself can say where the film is.
+        return min(self._clock.read(given), max(length, given))
 
     @property
     def duration_ms(self) -> int:
-        return max(0, self._player.get_length())
+        if self._may_ask():
+            self._last_duration = self._own_length() or max(0, self._player.get_length())
+        return self._last_duration
+
+    def _own_length(self) -> int:
+        """How long the disc's tables say this DVD title is, once libvlc has it open."""
+        if self._pieces is None or self._player.get_length() <= 0:
+            return 0
+        return self._pieces.length_ms
+
+    def _time_by_the_disc(self, own: int) -> int:
+        """The time in a DVD's title, counted the way the disc's tables count it.
+
+        Chapters and jumps go by those, so the time shown does too: or ten
+        seconds on could lead back.
+        """
+        length = int(self._player.get_length())
+        now = max(0, self._player.get_time())
+        jump = self._jump
+        if jump is not None:
+            if self._state is PlaybackState.PAUSED:
+                self._jumped_at = time.monotonic()
+                return jump.place
+            if (
+                jump.is_under_way(now, length)
+                and time.monotonic() - self._jumped_at < LONGEST_JUMP_S
+            ):
+                return jump.place
+            if self._jump is jump:
+                self._jump = None
+        place = self._player.get_position()
+        ahead = READ_AHEAD_MS / length
+        # A disc counts thirty pictures to the second, and may show a few less.
+        apart = min(abs(length - own), abs(length - own * 1001 // 1000))
+        if apart <= CLOCKS_AGREE_MS + own // 2000 and not self._clock_starts_again:
+            shown = min(own, now * own // length)
+            if place <= 0:
+                return shown  # Nothing is left of its place for the first moments.
+            begin, _ = self._pieces.times_around(place + ahead)
+            # In a quiet stretch what libvlc takes off is many seconds of film.
+            # Something short that comes first only ever makes its time too early.
+            _, end = self._pieces.times_around(place + 1000 / length)
+            if begin - READ_AHEAD_MS - CLOCK_IS_WRONG_MS <= shown <= end + CLOCK_IS_WRONG_MS:
+                return shown
+            # A few seconds of something else come first, too short to be
+            # missed in the length.
+            if not self._pieces.is_close_meshed:
+                return min(max(shown, begin), end)
+            self._clock_starts_again = True
+        # Made of several videos, and each starts its clock again. libvlc's
+        # time falls back there or stands still, but the tables know how much
+        # of the title comes before any time.
+        shown = max(0, self._pieces.time_at(place + ahead) - READ_AHEAD_MS)
+        return shown if place > 0 else min(shown, now)
 
     def seek(self, position_ms: int) -> None:
-        if self._player.is_seekable():
-            self._player.set_time(max(0, position_ms))
+        pieces, clock = self._pieces, self._clock
+
+        def move() -> None:
+            if self._pieces is not pieces or self._clock is not clock:
+                return  # Something else was opened while this waited in the lane.
+            if self._player.is_seekable():
+                # A disc refuses a place past the end, and the film plays on.
+                # A menu has no length, and no place to jump to.
+                if clock is not None and position_ms <= self._player.get_length():
+                    clock.start_over(max(0, position_ms))
+                share = self._share_before(position_ms)
+                if share is None:
+                    self._player.set_time(max(0, position_ms))
+                elif share < 1:
+                    self._jumped_at = time.monotonic()
+                    before, last = self._player.get_time(), self._jump
+                    befores, shares = (), ()
+                    if last is not None:
+                        befores, shares = (*last.befores, last.place), last.shares
+                    self._jump = _Jump(
+                        max(0, position_ms), (*befores, before)[-MANY:], (*shares, share)[-MANY:]
+                    )
+                    self._player.set_position(share)
+
+        self._do(move)
+
+    def _share_before(self, position_ms: int) -> float | None:
+        """Where a time is in a DVD's film that we read. 1 when it is past the end."""
+        if self._pieces is None:
+            return None
+        length = self._pieces.length_ms or int(self._player.get_length())
+        if length > 0 and position_ms > length:
+            return 1.0
+        return self._pieces.share_before(position_ms, length)
 
     def set_volume(self, percent: int) -> None:
-        self._player.audio_set_volume(max(0, min(100, percent)))
+        self._do(lambda: self._player.audio_set_volume(max(0, min(100, percent))))
 
     def use_memory_output(
         self, width: int, height: int, on_frame: Callable[[], None]
@@ -396,14 +877,25 @@ class VlcEngine:
 
         @ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
         def display(_opaque, _picture):
+            if self._reached == self._asked:
+                self.picture_is_new = True
             try:
                 on_frame()
             except Exception:
                 pass  # a frame callback must never take playback down
             return None
 
-        self._vlc.libvlc_video_set_callbacks(self._player, lock, unlock, display, None)
-        self._vlc.libvlc_video_set_format(self._player, b"RV32", width, height, width * 4)
+        def hand_over() -> None:
+            if repairs.ON:
+                # libvlc keeps the output of the film before, window and all,
+                # for whatever comes next if the picture has the same shape. A
+                # menu then went on into the film's window, and this buffer
+                # stayed black. Only a stop makes it give the output up.
+                self._stop_player()
+            self._vlc.libvlc_video_set_callbacks(self._player, lock, unlock, display, None)
+            self._vlc.libvlc_video_set_format(self._player, b"RV32", width, height, width * 4)
+
+        self._do(hand_over)
         # ctypes trampolines are collected the moment nothing holds them, and
         # libvlc would then call into freed memory. They are APPENDED rather
         # than replaced: a second menu can be started before the vout from
@@ -416,8 +908,14 @@ class VlcEngine:
         # hundred menus held 276 MB that release() did not free either. Two
         # sets are kept — the one in use and the one a vout may still be
         # letting go of — and older ones are dropped.
-        self._frame_callbacks.append((lock, unlock, display, buffer))
-        del self._frame_callbacks[:-KEPT_FRAME_CALLBACKS]
+        #
+        # On a Mac the handing over waits its turn, and so does this: the set
+        # still in use must not be dropped before the new one has been taken.
+        def keep() -> None:
+            self._frame_callbacks.append((lock, unlock, display, buffer))
+            del self._frame_callbacks[:-KEPT_FRAME_CALLBACKS]
+
+        self._do(keep)
         return memoryview(buffer)
 
     def frame_lock(self):
@@ -433,7 +931,7 @@ class VlcEngine:
         if sys.platform == "win32":
             self._player.set_hwnd(handle)
         elif sys.platform == "darwin":
-            self._player.set_nsobject(handle)
+            self._do(lambda: self._player.set_nsobject(handle))
         else:
             self._player.set_xwindow(handle)
 
@@ -450,6 +948,8 @@ class VlcEngine:
         """
         if self._titles_cache is not None:
             return list(self._titles_cache)
+        if not self._may_ask():
+            return []
 
         vlc = self._vlc
         pointer = ctypes.POINTER(vlc.TitleDescription)()
@@ -509,17 +1009,26 @@ class VlcEngine:
 
     @property
     def current_title(self) -> int:
-        return self._player.get_title()
+        if self._may_ask():
+            self._last_title = self._player.get_title()
+        return self._last_title
 
     def select_title(self, number: int) -> None:
-        self._player.set_title(number)
+        def turn_to() -> None:
+            if self._clock is not None:
+                self._clock.start_over(0)
+            self._player.set_title(number)
+
+        self._do(turn_to)
 
     def chapters(self, title: int | None = None) -> list[int]:
         """Chapter marks for a title. Same allocation rules as :meth:`titles`."""
-        number = self._player.get_title() if title is None else title
+        number = self.current_title if title is None else title
         cached = self._chapters_cache.get(number)
         if cached is not None:
             return list(cached)
+        if not self._may_ask():
+            return []
 
         vlc = self._vlc
         pointer = ctypes.POINTER(vlc.ChapterDescription)()
@@ -540,22 +1049,26 @@ class VlcEngine:
         return list(marks)
 
     def select_chapter(self, number: int) -> None:
-        self._player.set_chapter(number)
+        self._do(lambda: self._player.set_chapter(number))
 
     def navigate(self, action: NavAction) -> None:
+        if self._pieces is not None:
+            # A DVD's buttons are ours. libvlc knows of none, and would take
+            # "left" for a jump back, which it does badly: see Pieces.
+            return
         if action == NavAction.TOP_MENU:
             # A disc's Top Menu is the title libbluray flags as the menu; on a
             # DVD, dvdnav answers the same request through the popup action.
             for title in self.titles():
                 if title.is_menu:
-                    self._player.set_title(title.number)
+                    self.select_title(title.number)
                     return
             action = NavAction.POPUP_MENU
         name = _NAVIGATE.get(action)
         if name is None:
             return
         mode = getattr(self._vlc.NavigateMode, name)
-        self._vlc.libvlc_media_player_navigate(self._player, mode.value)
+        self._do(lambda: self._vlc.libvlc_media_player_navigate(self._player, mode.value))
 
     @property
     def supports_dvd(self) -> bool:
@@ -678,16 +1191,43 @@ class VlcEngine:
     # -- tracks ------------------------------------------------------------
 
     def audio_tracks(self) -> list[Track]:
-        return self._describe(self._player.audio_get_track_description(), "Audio")
+        if not self._may_ask():
+            return []
+        found = self._describe(self._player.audio_get_track_description(), "Audio")
+        return self._with_their_streams(found, sound=True)
 
     def select_audio_track(self, identifier: int) -> None:
-        self._player.audio_set_track(identifier)
+        self._do(lambda: self._player.audio_set_track(identifier))
 
     def subtitle_tracks(self) -> list[Track]:
-        return self._describe(self._player.video_get_spu_description())
+        if not self._may_ask():
+            return []
+        found = self._describe(self._player.video_get_spu_description())
+        return self._with_their_streams(found, sound=False)
+
+    def _with_their_streams(self, tracks: list[Track], *, sound: bool) -> list[Track]:
+        """A DVD's tracks, each with its number on the disc.
+
+        libvlc lists them in the order it was told of them, and we told it.
+        Any that comes after those turned up by itself, and is nobody we know.
+        """
+        if self._pieces is None:
+            return tracks
+        told = [stream for stream in self._pieces.introduced if (stream >= 0x80) is sound]
+        out: list[Track] = []
+        for track in tracks:
+            known = track.identifier >= 0 and bool(told)
+            out.append(replace(track, stream=told.pop(0)) if known else track)
+        return out
 
     def select_subtitle_track(self, identifier: int) -> None:
-        self._player.video_set_spu(identifier)
+        self._do(lambda: self._player.video_set_spu(identifier))
+
+    def tracks_in_use(self) -> tuple[int, int] | None:
+        """Which audio track and which subtitles are on, by their identifiers."""
+        if not self._may_ask():
+            return None
+        return int(self._player.audio_get_track()), int(self._player.video_get_spu())
 
     @staticmethod
     def _describe(descriptions: object, kind: str = "Subtitles") -> list[Track]:

@@ -86,13 +86,13 @@ class TestLive:
         for name in [m for m in sys.modules if m.startswith("wti_player.update")]:
             monkeypatch.delitem(sys.modules, name)
 
-        QApplication.instance() or QApplication([])
+        app = QApplication.instance() or QApplication([])  # held: run alone, nothing else holds it
         watcher = DriveWatcher(FakeScanner([OpticalDrive(mount="E:\\", description="Disc drive (E:)")]))
         window = MainWindow(FakeEngine(simple_disc()), watcher=watcher, gamepad=_NoGamepad(), reader=ImmediateReader())
         try:
             window.show()
             for _ in range(20):
-                QApplication.instance().processEvents()
+                app.processEvents()
             assert "wti_player.update.feed" not in sys.modules
             assert window._update_check is None
         finally:

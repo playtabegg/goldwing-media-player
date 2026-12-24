@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..litter import matching
 from .bitreader import BitReader, TruncatedError
 from .mpls import _CODING_NAMES, TICKS_PER_SECOND, Stream  # noqa: F401 - shared vocabulary
 
@@ -206,7 +207,7 @@ def read(path: Path) -> ClipInfo:
 def read_all(clipinf_dir: Path) -> dict[str, ClipInfo]:
     """Every readable clip info in a ``CLIPINF`` directory, keyed by clip id."""
     out: dict[str, ClipInfo] = {}
-    for path in sorted(clipinf_dir.glob("*.clpi")):
+    for path in sorted(matching(clipinf_dir, "*.clpi")):
         try:
             out[path.stem] = read(path)
         except (ClpiError, OSError):

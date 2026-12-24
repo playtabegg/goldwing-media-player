@@ -34,6 +34,7 @@ DIST = REPO / "dist"
 PAYLOAD = DIST / "Player"
 
 sys.path.insert(0, str(REPO / "tools"))
+import build_exe  # noqa: E402
 import licence_notice  # noqa: E402
 
 #: Stable for the life of the product: Inno uses it to recognise an existing
@@ -147,6 +148,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if not (PAYLOAD / "Player.exe").is_file():
         raise SystemExit("dist/Player is empty — run: python tools/build_exe.py")
+
+    # Again, because something may have been put there since, or the list may
+    # have changed. What is in this folder is what people get.
+    wrong = build_exe.unaccounted(PAYLOAD, build_exe.python_modules(PAYLOAD / "Player.exe"))
+    if wrong:
+        raise SystemExit(
+            "Refusing to pack dist/Player. Build it again: python tools/build_exe.py --clean\n  "
+            + "\n  ".join(wrong)
+        )
 
     iscc = find_iscc()
     notice_path = DIST / "LICENSE-NOTICE.txt"

@@ -24,7 +24,7 @@ from ._semver import vercmp
 
 #: Same org/app names as the preferences store, a file beside them rather
 #: than a QSettings key: the update package must not import Qt.
-_ORG = "We The Indies"
+_ORG = "We the Indies" if sys.platform.startswith("linux") else "We The Indies"
 _APP = "Player"
 _NAME = "last-seen-version"
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
@@ -33,6 +33,8 @@ _VERSION = re.compile(r"\d+\.\d+\.\d+")
 def default_path() -> Path:
     if sys.platform == "win32":
         root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        root = str(Path.home() / "Library" / "Application Support")
     else:
         root = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(root) / _ORG / _APP / _NAME

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from PyQt6.QtWidgets import QApplication
 
+from tests.desktop import opens_with
 from wti_player import strings
 from wti_player.engine.fake import FakeEngine, simple_disc
 from wti_player.optical import drives as drives_module
@@ -276,14 +277,14 @@ class TestTheDiagnosticsLogIsReachableFromHelp:
 
     def test_the_folder_is_made_and_opened(self, qt_app, monkeypatch, tmp_path: Path) -> None:
         from wti_player import app
-        from wti_player.ui import main_window as window_module
 
         opened: list[str] = []
         monkeypatch.setattr(app, "log_path", lambda: tmp_path / "WeTheIndies" / "Player" / "player.log")
-        monkeypatch.setattr(window_module.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+        answered = opens_with(monkeypatch, lambda url: opened.append(url.toLocalFile()) or True)
         window = _window(FakeScanner())
         try:
             window.open_diagnostics_folder()
+            answered(window)
             assert (tmp_path / "WeTheIndies" / "Player").is_dir()
             assert Path(opened[0]) == tmp_path / "WeTheIndies" / "Player"
         finally:
@@ -309,8 +310,13 @@ class TestTheDriveCheckIsOffTheInterfaceThread:
 
     def test_a_slow_scan_runs_on_a_worker_and_one_at_a_time(self, qt_app) -> None:
         import threading
+        import time
 
-        from PyQt6.QtCore import QThreadPool
+        def finished() -> None:
+            deadline = time.monotonic() + 5
+            while window._scanning_drives and time.monotonic() < deadline:
+                qt_app.processEvents()
+                time.sleep(0.005)
 
         gate = threading.Event()
         threads: list[int] = []
@@ -329,15 +335,13 @@ class TestTheDriveCheckIsOffTheInterfaceThread:
             window._drive_timer.stop()
             # The window's own first check, made as it opened, is let through and finished.
             gate.set()
-            QThreadPool.globalInstance().waitForDone(5000)
-            qt_app.processEvents()
+            finished()
             gate.clear()
             threads.clear()
             window.poll_drives()
             window.poll_drives()  # the first is still asking: this one is skipped, not queued
             gate.set()
-            QThreadPool.globalInstance().waitForDone(5000)
-            qt_app.processEvents()
+            finished()
             assert len(threads) == 1 and threads[0] != threading.get_ident()
             assert watcher.find(MOUNT) is not None
             assert window._scanning_drives is False

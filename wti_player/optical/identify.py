@@ -13,13 +13,17 @@ preview mode possible: a BDMV folder is a disc as far as this is concerned.
 
 from __future__ import annotations
 
+import sys
 import time
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
+from .. import repairs
 from ..formats import clpi as clpi_reader
-from ..formats import ifo, index_bdmv, mpls
+from ..formats import dvd_nav, ifo, index_bdmv, mpls
+from ..litter import child, matching, spelled, without_litter
+from . import linux_audio_cd, linux_drives, mac_audio_cd, mac_cd_text
 from . import meta as disc_meta
 from .image import ImageKind, is_image, peek_image
 
@@ -32,6 +36,19 @@ _MAX_WALK_ENTRIES = 20_000
 #: And how long. An optical drive can take seconds per seek on a scratched
 #: disc, and a file count is not worth making somebody wait for.
 _MAX_WALK_SECONDS = 2.0
+
+#: Where in a DVD's film to look for the mark of a locked one, as parts of its
+#: length. The middle first, because that is where a locked film is locked: the
+#: first minute is often a logo in the clear. The rest are for a film that is
+#: only locked in places.
+_SAMPLE_PLACES = (0.5, 0.25, 0.75, 0.1, 0.9, 0.02)
+
+#: Sectors to read at each place: 32 KB, the least a DVD drive reads anyway.
+_SAMPLE_SECTORS = 16
+
+#: No new place is tried after this long. A scratch can hold a drive up for
+#: seconds, and the film can still be opened without an answer.
+_MAX_SAMPLE_SECONDS = 4.0
 
 
 class DiscKind(Enum):
@@ -78,6 +95,9 @@ class DiscProfile:
     titles: tuple[TitleSummary, ...] = ()
     #: The title "Play main feature" should start, when we can tell.
     main_feature: int | None = None
+    #: A Blu-ray's own titles, in its own order: which of ``titles`` each one
+    #: plays, or ``None`` for one that does not say. The engine goes by these.
+    plays: tuple[int | None, ...] = ()
     has_menu: bool = False
     needs_bdj: bool = False
     #: Set when something is wrong and the user needs telling.
@@ -89,10 +109,14 @@ class DiscProfile:
     #: index takes libbluray down with it, and the crash lands on the user
     #: with no window and no message.
     refuses: bool = False
-    #: "aacs" when the disc carries Blu-ray encryption, "" when it does not.
-    #: CSS on a DVD cannot be seen from the filesystem, so it is not set here
-    #: — that one shows up as a read failure once a DVD engine exists.
+    #: "aacs" when the disc carries Blu-ray encryption, "css" when a DVD's
+    #: film says that it is scrambled, "" when neither was seen. A drive can
+    #: refuse to read a scrambled film at all, so "" on a DVD is not a promise.
     protection: str = ""
+    #: What an audio CD in a drive on a Mac or on Linux is called and whose it
+    #: is, when the disc says so or the Mac knew it.
+    album: str = ""
+    artist: str = ""
     #: For a data or game disc.
     file_count: int = 0
     total_bytes: int = 0
@@ -106,6 +130,10 @@ class DiscProfile:
     #: menu fileset. A game from someone else is still a game disc; it is
     #: not this.
     ours: bool = False
+    #: The image this disc was opened from, when it is one the system has put on
+    #: the machine as a folder. ``root`` is that folder, and it goes again when
+    #: the disc is left; this is the file a person chose, and what is remembered.
+    image: Path | None = None
 
     @property
     def display_name(self) -> str:
@@ -155,8 +183,8 @@ class DiscProfile:
 
 
 def _bdmv_dir(root: Path) -> Path | None:
-    for candidate in (root / "BDMV", root):
-        if (candidate / "index.bdmv").is_file() or (candidate / "PLAYLIST").is_dir():
+    for candidate in (spelled(root, "BDMV"), root):
+        if spelled(candidate, "index.bdmv").is_file() or spelled(candidate, "PLAYLIST").is_dir():
             return candidate
     return None
 
@@ -167,13 +195,13 @@ def _aacs_present(root: Path) -> bool:
     This is the disc telling us what it is, in the clear. Nothing here reads
     or touches the keys — the folder's existence is the whole signal.
     """
-    aacs = root / "AACS"
+    aacs = child(root, "AACS")
     if not aacs.is_dir():
         return False
     return any(
         (aacs / name).exists()
         for name in ("Unit_Key_RO.inf", "Content000.cer", "MKB_RO.inf", "CPSUnit00001.cci")
-    ) or any(aacs.iterdir())
+    ) or any(without_litter(aacs.iterdir()))
 
 
 def _identify_blu_ray(root: Path, bdmv: Path, label: str) -> DiscProfile:
@@ -193,6 +221,7 @@ def _identify_blu_ray(root: Path, bdmv: Path, label: str) -> DiscProfile:
             refuses=True,
         )
 
+    index = None
     try:
         index = index_bdmv.read_index(bdmv)
         needs_bdj = index.uses_bdj
@@ -200,7 +229,7 @@ def _identify_blu_ray(root: Path, bdmv: Path, label: str) -> DiscProfile:
     except index_bdmv.IndexError_ as exc:
         notes.append(f"index.bdmv could not be read ({exc})")
 
-    playlists = mpls.read_all(bdmv / "PLAYLIST")
+    playlists = mpls.read_all(spelled(bdmv, "PLAYLIST"))
     if not playlists:
         return DiscProfile(
             kind=DiscKind.BLU_RAY,
@@ -213,7 +242,7 @@ def _identify_blu_ray(root: Path, bdmv: Path, label: str) -> DiscProfile:
             notes=tuple(notes),
         )
 
-    clips = clpi_reader.read_all(bdmv / "CLIPINF")
+    clips = clpi_reader.read_all(spelled(bdmv, "CLIPINF"))
     referenced = {clip_id for playlist in playlists for clip_id in playlist.clip_ids}
     missing_clips = {clip_id for clip_id in referenced if clip_id not in clips}
     if missing_clips:
@@ -256,11 +285,27 @@ def _identify_blu_ray(root: Path, bdmv: Path, label: str) -> DiscProfile:
         label=label,
         titles=titles,
         main_feature=playlists.index(feature) if feature is not None else None,
+        plays=_what_each_title_plays(bdmv, index, playlists) if index is not None else (),
         has_menu=has_menu,
         needs_bdj=needs_bdj,
         problem=problem,
         refuses=refuses,
         notes=tuple(notes),
+    )
+
+
+def _what_each_title_plays(
+    bdmv: Path, index: index_bdmv.Index, playlists: list[mpls.Playlist]
+) -> tuple[int | None, ...]:
+    """For each of the disc's own titles, which of ``playlists`` is played, where it says."""
+    try:
+        objects = index_bdmv.read_movie_objects(bdmv)
+    except (index_bdmv.IndexError_, OSError):
+        return ()
+    place = {int(p.name): at for at, p in enumerate(playlists) if p.name.isdecimal()}
+    return tuple(
+        None if played is None else place.get(played)
+        for played in index_bdmv.playlists_of(index, objects)
     )
 
 
@@ -295,7 +340,7 @@ def _clips_without_seek_index(
 
     wanted = set(clips) | (referenced or set())
     try:
-        wanted |= {path.stem for path in (bdmv / "CLIPINF").glob("*.clpi")}
+        wanted |= {path.stem for path in matching(spelled(bdmv, "CLIPINF"), "*.clpi")}
     except OSError:
         pass
 
@@ -303,7 +348,7 @@ def _clips_without_seek_index(
         if clip_id in seen:
             continue
         seen.add(clip_id)
-        path = bdmv / "CLIPINF" / f"{clip_id}.clpi"
+        path = spelled(bdmv, "CLIPINF", f"{clip_id}.clpi")
         try:
             data = path.read_bytes()
         except OSError:
@@ -314,13 +359,58 @@ def _clips_without_seek_index(
     return broken
 
 
+def _is_scrambled(files: list[Path]) -> bool:
+    """Do these files of DVD video say, in a few places, that they are scrambled?
+
+    ``files`` are one stream, in order. Only a sector that was read and says so
+    counts: a place that cannot be read is passed over, because a scratched
+    disc is not a locked one.
+    """
+    sizes: list[int] = []
+    for path in files:
+        try:
+            sizes.append(path.stat().st_size // dvd_nav.SECTOR)
+        except OSError:
+            sizes.append(0)
+    if not any(sizes):
+        return False
+    deadline = time.monotonic() + _MAX_SAMPLE_SECONDS
+    for place in _SAMPLE_PLACES:
+        if time.monotonic() > deadline:
+            break
+        first, which = int(sum(sizes) * place), 0
+        while first >= sizes[which]:
+            first -= sizes[which]
+            which += 1
+        try:
+            # Unbuffered, so the drive is asked for this much and no more.
+            with files[which].open("rb", buffering=0) as handle:
+                handle.seek(first * dvd_nav.SECTOR)
+                found = handle.read(_SAMPLE_SECTORS * dvd_nav.SECTOR) or b""
+        except OSError:
+            continue
+        if any(
+            dvd_nav.is_scrambled(found[at : at + dvd_nav.SECTOR])
+            for at in range(0, len(found), dvd_nav.SECTOR)
+        ):
+            return True
+    return False
+
+
+def _locked_dvd(root: Path, label: str) -> DiscProfile:
+    """What is said of it is the window's to choose, as with a locked Blu-ray."""
+    return DiscProfile(
+        kind=DiscKind.DVD_VIDEO, root=root, label=label, protection="css", refuses=True
+    )
+
+
 def _identify_dvd(root: Path, video_ts: Path, label: str) -> DiscProfile:
     """A DVD, read from its own IFO tables rather than by an engine.
 
     The Player carries no DVD engine, so this is where a DVD's titles and
-    chapters come from. It also means nothing here can touch an encrypted
-    sector: the IFOs are in the clear on every disc ever pressed, and the
-    scrambled part is the video, which libvlc fails to play.
+    chapters come from. The IFOs are in the clear on every disc ever made. The
+    scrambled part of a locked one is the video, and libvlc will play that as
+    noise, so a few of the film's packet headers are asked whether it is.
     """
     try:
         disc = ifo.read(root)
@@ -332,6 +422,10 @@ def _identify_dvd(root: Path, video_ts: Path, label: str) -> DiscProfile:
             problem=f"This DVD's table of contents could not be read. {exc}.",
         )
 
+    films = disc.titles
+    if repairs.ON:
+        # Some discs have a title that only says which one comes first.
+        films = tuple(title for title in films if not title.only_commands) or films
     titles = tuple(
         TitleSummary(
             number=title.number,
@@ -339,11 +433,15 @@ def _identify_dvd(root: Path, video_ts: Path, label: str) -> DiscProfile:
             duration_ms=title.duration_ms,
             chapters=len(title.chapters_ms) or title.chapter_count,
         )
-        for title in disc.titles
+        for title in films
     )
     feature = disc.main_feature
+    if repairs.ON and feature is not None:
+        film = disc.vob_files(feature)
+        if _is_scrambled(film) or linux_drives.film_is_withheld(root, film):
+            return _locked_dvd(root, label)
     notes: list[str] = []
-    if any(not title.duration_ms for title in disc.titles):
+    if any(not title.duration_ms for title in films):
         notes.append("Some titles do not declare a length; they play from the start.")
 
     # Whether this disc has a menu we can show. Read from the IFOs, which is
@@ -362,7 +460,7 @@ def _identify_dvd(root: Path, video_ts: Path, label: str) -> DiscProfile:
         titles=titles,
         main_feature=feature.number if feature is not None else None,
         has_menu=has_menu,
-        file_count=len(list(video_ts.glob("*.VOB"))),
+        file_count=len(list(matching(video_ts, "*.VOB"))),
         notes=tuple(notes),
     )
 
@@ -389,7 +487,11 @@ def album_copy_tracks(root: Path) -> list[Path]:
     try:
         if not root.is_dir():
             return []
-        return _album_copy_wavs(list(root.iterdir()))
+        entries = list(root.iterdir())
+        if sys.platform == "darwin" and (found := mac_audio_cd.tracks(entries)):
+            # A CD in a Mac's drive is a folder of files too: see mac_audio_cd.
+            return found
+        return _album_copy_wavs(list(without_litter(entries)))
     except OSError:
         return []
 
@@ -410,6 +512,76 @@ def _identify_audio_cd(root: Path, tracks: list[Path], label: str) -> DiscProfil
     )
 
 
+def _identify_mac_audio_cd(root: Path, tracks: list[Path], label: str) -> DiscProfile:
+    """An audio CD as a Mac shows it: the tracks are files, and the lengths are known."""
+    lengths = mac_audio_cd.lengths_ms(root, tracks)
+    device = mac_audio_cd.device_of(root)
+    label = mac_audio_cd.as_shown(label)
+    # Somebody may have named this disc in Music. Those names are theirs, and
+    # better than the disc's own, which can be cut short or in unknown letters.
+    named = any(mac_audio_cd.is_named(path) for path in tracks)
+    said = mac_cd_text.read(device) if device and not named else mac_cd_text.CdText()
+    return DiscProfile(
+        kind=DiscKind.AUDIO_CD,
+        root=root,
+        label=said.album or label,
+        album=said.album or (label or mac_audio_cd.as_shown(root.name) if named else ""),
+        artist=said.artist,
+        titles=tuple(
+            TitleSummary(
+                number=number,
+                name=said.titles.get(mac_audio_cd.track_number(path))
+                or mac_audio_cd.track_name(path, number),
+                duration_ms=length,
+            )
+            for number, (path, length) in enumerate(zip(tracks, lengths, strict=True))
+        ),
+        main_feature=0,
+        file_count=len(tracks),
+    )
+
+
+def _identify_linux_audio_cd(device: str, album: linux_audio_cd.Table, label: str) -> DiscProfile:
+    """An audio CD on Linux: no folder anywhere, and the drive answers for the disc."""
+    said = linux_audio_cd.names(device)
+    return DiscProfile(
+        kind=DiscKind.AUDIO_CD,
+        root=Path(device),
+        label=said.album or label,
+        album=said.album,
+        artist=said.artist,
+        titles=tuple(
+            TitleSummary(
+                number=place,
+                name=said.titles.get(track.number) or f"Track {track.number}",
+                duration_ms=track.duration_ms,
+            )
+            for place, track in enumerate(album.music)
+        ),
+        main_feature=0,
+        file_count=len(album.music),
+    )
+
+
+def _identify_linux_drive(device: str, label: str) -> DiscProfile:
+    """A drive by its own name, ``/dev/sr0``: the album in it, or the folder its disc is at."""
+    from .. import strings
+
+    album = linux_audio_cd.table(device)
+    if album is not None and album.is_an_album:
+        return _identify_linux_audio_cd(device, album, label or strings.AUDIO_CD)
+    folder = linux_drives.folder_of(device)
+    if folder is not None:
+        return _identify(folder, label=label or folder.name)
+    return DiscProfile(
+        kind=DiscKind.UNREADABLE,
+        root=Path(device),
+        label=label,
+        problem=strings.LINUX_NOT_ALLOWED if linux_drives.is_refused(device)
+        else "The disc could not be read. It may be dirty, scratched, or still spinning up.",
+    )
+
+
 def _walk(root: Path) -> tuple[int, int]:
     files = 0
     total = 0
@@ -418,7 +590,7 @@ def _walk(root: Path) -> tuple[int, int]:
     while stack and files < _MAX_WALK_ENTRIES and time.monotonic() < deadline:
         current = stack.pop()
         try:
-            for entry in current.iterdir():
+            for entry in without_litter(current.iterdir()):
                 if entry.is_dir():
                     stack.append(entry)
                 else:
@@ -437,21 +609,21 @@ def _walk(root: Path) -> tuple[int, int]:
 def _folder_is_ours(root: Path) -> bool:
     """The factory's fileset or document, not a guess from autorun."""
     return (
-        (root / "menu" / "menu.exe").is_file()
-        or (root / ".wti_meta.json").is_file()
-        or (root / "menu" / ".wti_meta.json").is_file()
-        or (root / ".wti_edition.json").is_file()
+        child(root, "menu", "menu.exe").is_file()
+        or spelled(root, ".wti_meta.json").is_file()
+        or spelled(root, "menu", ".wti_meta.json").is_file()
+        or spelled(root, ".wti_edition.json").is_file()
     )
 
 
 def _identify_data(root: Path, label: str) -> DiscProfile:
-    autorun = root / "autorun.inf"
+    autorun = child(root, "autorun.inf")
     # The launcher on a WTI game disc is at menu/menu.exe. Rialto 1.5 puts it
     # there, a test over in the factory guards that fileset name for name, and
     # this looked for it at the root — so every disc we have ever pressed
     # would have read as a plain data disc. The root form is kept because a
     # disc from somewhere else may use it.
-    has_our_menu = (root / "menu" / "menu.exe").is_file()
+    has_our_menu = child(root, "menu", "menu.exe").is_file()
     ours = _folder_is_ours(root)
     is_game = autorun.is_file() or has_our_menu
     files, total = _walk(root)
@@ -480,6 +652,25 @@ def identify(target: Path | str, *, label: str = "") -> DiscProfile:
     An ``.iso`` is peeked, not guessed: a game disc is a game disc, a DVD is
     a DVD, and only an image that actually carries a BDMV is a Blu-ray.
     """
+    if not sys.platform.startswith("linux"):
+        return _identify(target, label=label)
+    try:
+        if device := linux_drives.drive_of(Path(target)):
+            return _identify_linux_drive(device, label)
+        return _identify(target, label=label)
+    except OSError as exc:
+        # A disc or a folder somewhere this person may not look, which is an
+        # everyday thing on Linux. Python raises for it where it says False
+        # about a folder that is not there.
+        return DiscProfile(
+            kind=DiscKind.UNREADABLE,
+            root=Path(target),
+            label=label,
+            problem=_read_failure_text(exc),
+        )
+
+
+def _identify(target: Path | str, *, label: str = "") -> DiscProfile:
     root = Path(target)
     if not root.exists():
         return DiscProfile(
@@ -499,7 +690,7 @@ def identify(target: Path | str, *, label: str = "") -> DiscProfile:
         )
 
     try:
-        entries = list(root.iterdir())
+        entries = list(without_litter(root.iterdir()))
     except OSError as exc:
         return DiscProfile(
             kind=DiscKind.UNREADABLE,
@@ -510,6 +701,8 @@ def identify(target: Path | str, *, label: str = "") -> DiscProfile:
     if not entries:
         return DiscProfile(kind=DiscKind.EMPTY, root=root, label=label)
 
+    if sys.platform == "darwin" and (found := mac_audio_cd.tracks(entries)):
+        return _identify_mac_audio_cd(root, found, label)
     tracks = sorted(path for path in entries if path.suffix.lower() == _CDA_SUFFIX)
     if tracks:
         return _identify_audio_cd(root, tracks, label)
@@ -518,13 +711,19 @@ def identify(target: Path | str, *, label: str = "") -> DiscProfile:
     # not as a data folder (the second survey, 30 Aug 2026).
     wavs = _album_copy_wavs(entries)
     if wavs:
-        return _with_meta(_identify_audio_cd(root, wavs, label))
+        copy = _with_meta(_identify_audio_cd(root, wavs, label))
+        # The page says what the album is, and so may the window's title.
+        return replace(copy, album=copy.display_name) if repairs.ON else copy
 
     bdmv = _bdmv_dir(root)
     if bdmv is not None:
+        if repairs.ON and bdmv == root and root.name.upper() == "BDMV":
+            # The folder inside the disc was chosen. The disc is one level up:
+            # that is where libbluray looks from, and where AACS lies.
+            root = root.parent
         return _with_meta(_identify_blu_ray(root, bdmv, label))
 
-    video_ts = root / "VIDEO_TS"
+    video_ts = spelled(root, "VIDEO_TS")
     if video_ts.is_dir():
         return _with_meta(_identify_dvd(root, video_ts, label))
     if root.name.upper() == "VIDEO_TS":
@@ -554,6 +753,10 @@ def _identify_image(root: Path, label: str) -> DiscProfile:
             notes=(strings.IMAGE_NOTE_BLU_RAY,),
         )
     if peek.kind is ImageKind.DVD_VIDEO:
+        if repairs.ON and _is_scrambled([root]):
+            # An image is the disc's own sectors in order, so the film is in
+            # there to be asked without opening it as a disc.
+            return _locked_dvd(root, name)
         return DiscProfile(
             kind=DiscKind.DVD_VIDEO,
             root=root,
@@ -603,6 +806,16 @@ def _with_meta(profile: DiscProfile) -> DiscProfile:
 
 def _read_failure_text(exc: OSError) -> str:
     """Turn an OS error into something worth showing a person."""
+    if sys.platform == "darwin" and exc.errno in (1, 13):  # EPERM / EACCES
+        # A Mac asks before a program may read a disc, and "Don't Allow" is
+        # remembered. Nothing is wrong with the disc.
+        from .. import strings
+
+        return strings.MAC_NOT_ALLOWED
+    if sys.platform.startswith("linux") and exc.errno in (1, 13):
+        from .. import strings
+
+        return strings.LINUX_NOT_ALLOWED
     if exc.errno in (13, 5):  # EACCES / EIO
         return "The disc could not be read. It may be dirty, scratched, or still spinning up."
     return "The disc could not be read."

@@ -93,6 +93,38 @@ def read_menu_picture(
     return None
 
 
+def read_page_picture(
+    path: Path, sectors: tuple[tuple[int, int], ...], stream: int | None
+) -> MenuPicture | None:
+    """The picture the buttons of one page are drawn in.
+
+    ``sectors`` is the page's own part of the file, and ``stream`` the one that
+    the disc names for this shape of screen. A picture in which every color is
+    clear counts: the words may be in the video, and the picture there only for
+    the lit button, which brings colors of its own.
+    """
+    for want in (stream, None) if stream is not None else (None,):
+        clear = None
+        for first, last in sectors:
+            end = min((last + 1) * SECTOR, first * SECTOR + MAX_SCAN_BYTES)
+            try:
+                for candidate in _subpicture_packets(path, want, end, start=first * SECTOR):
+                    try:
+                        decoded = dvd_spu.decode(candidate.data)
+                    except (dvd_spu.SpuError, ValueError, IndexError):
+                        continue
+                    found = MenuPicture(decoded, candidate.stream, candidate.offset)
+                    if decoded.is_blank and not any(map(any, decoded.rows)):
+                        clear = clear or found  # Not a line in it. Is there another?
+                        continue
+                    return found
+            except OSError:
+                return None
+        if clear is not None:
+            return clear
+    return None
+
+
 @dataclass
 class _Packet:
     stream: int
@@ -100,16 +132,19 @@ class _Packet:
     data: bytes
 
 
-def _subpicture_packets(path: Path, want: int | None, max_bytes: int):
+def _subpicture_packets(path: Path, want: int | None, max_bytes: int, start: int = 0):
     """Assemble complete subpicture units out of a program stream.
+
+    From ``start`` in the file, up to ``max_bytes`` from its beginning.
 
     Yielded in the order they finish. A unit that never finishes — the file
     ran out, or the length was a lie — is dropped rather than guessed at.
     """
     pending: dict[int, _Packet] = {}
     with path.open("rb") as handle:
-        data = handle.read(min(max_bytes, SECTOR * 512))
-        base = 0
+        handle.seek(start)
+        data = handle.read(min(max_bytes - start, SECTOR * 512))
+        base = start
         while data:
             # How far _walk actually got. A PES packet that straddles the
             # boundary between two reads is abandoned, and advancing by the
@@ -254,4 +289,5 @@ __all__ = [
     "SPU_LAST",
     "MenuPicture",
     "read_menu_picture",
+    "read_page_picture",
 ]

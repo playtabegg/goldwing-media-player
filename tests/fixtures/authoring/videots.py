@@ -52,6 +52,10 @@ class CellSpec:
     duration_ms: int
     first_sector: int
     last_sector: int
+    #: How long the last picture stands. 255 is until a button is pressed.
+    still_seconds: int = 0
+    #: Which of the chain's cell commands runs after it, from 1.
+    command: int = 0
 
 
 #: Sixteen colours, stored the way a disc stores them: a reserved byte, then
@@ -72,10 +76,27 @@ class TitleSpec:
     #: The sixteen colours everything this chain draws is made of. A menu
     #: chain needs one; a title chain carries one anyway.
     palette: tuple[int, ...] = DEFAULT_PALETTE
+    #: The disc's own programs, eight bytes to a command.
+    before: tuple[bytes, ...] = ()
+    after: tuple[bytes, ...] = ()
+    cell_commands: tuple[bytes, ...] = ()
+    #: One word for each subpicture: is it there, and in which streams.
+    subpictures: tuple[int, ...] = ()
+    #: And one for each sound. As a rule there is one, and it is the first.
+    sounds: tuple[int, ...] = (0x8000,)
+    #: The chains after it, before it and above it.
+    neighbours: tuple[int, int, int] = (0, 0, 0)
 
     @property
     def duration_ms(self) -> int:
         return sum(cell.duration_ms for cell in self.cells)
+
+
+#: The menus of one domain: by their kind, or in the order of their chains.
+Menus = dict[str, TitleSpec] | list[tuple[str, TitleSpec]]
+
+#: What the video of a menu says about itself: MPEG-2, and its shape and lines.
+NTSC_WIDE, NTSC_NARROW, PAL_WIDE, PAL_NARROW = 0x4E00, 0x4000, 0x5E00, 0x5000
 
 
 def build_pgc(title: TitleSpec) -> bytes:
@@ -93,10 +114,18 @@ def build_pgc(title: TitleSpec) -> bytes:
     for index, entry in enumerate(title.palette[:16]):
         struct.pack_into(">I", header, 0xA4 + index * 4, entry)
 
+    for index, word in enumerate(title.sounds[:8]):
+        struct.pack_into(">H", header, 0x0C + index * 2, word)
+    for index, word in enumerate(title.subpictures[:32]):
+        struct.pack_into(">I", header, 0x1C + index * 4, word)
+    struct.pack_into(">HHH", header, 0x9C, *title.neighbours)
+
     program_map = bytes(title.chapter_cells)
     cell_playback = bytearray()
     for cell in title.cells:
         entry = bytearray(24)
+        entry[0x02] = cell.still_seconds
+        entry[0x03] = cell.command
         entry[0x04:0x08] = dvd_time(cell.duration_ms)
         struct.pack_into(">I", entry, 0x08, cell.first_sector)
         struct.pack_into(">I", entry, 0x14, cell.last_sector)
@@ -106,11 +135,19 @@ def build_pgc(title: TitleSpec) -> bytes:
     program_map_offset = len(header)
     cell_playback_offset = program_map_offset + len(program_map)
     cell_position_offset = cell_playback_offset + len(cell_playback)
-    struct.pack_into(">H", header, 0xE6, program_map_offset)
-    struct.pack_into(">H", header, 0xE8, cell_playback_offset)
-    struct.pack_into(">H", header, 0xEA, cell_position_offset)
+    if title.cells:
+        struct.pack_into(">H", header, 0xE6, program_map_offset)
+        struct.pack_into(">H", header, 0xE8, cell_playback_offset)
+        struct.pack_into(">H", header, 0xEA, cell_position_offset)
 
-    return bytes(header) + program_map + bytes(cell_playback) + cell_position
+    lists = (title.before, title.after, title.cell_commands)
+    commands = b"".join(command for each in lists for command in each)
+    table = b""
+    if commands:
+        struct.pack_into(">H", header, 0xE4, cell_position_offset + len(cell_position))
+        table = struct.pack(">HHHH", *map(len, lists), 8 + len(commands) - 1) + commands
+
+    return bytes(header) + program_map + bytes(cell_playback) + cell_position + table
 
 
 def build_pgcit(titles: list[TitleSpec]) -> bytes:
@@ -136,13 +173,28 @@ def build_pgcit(titles: list[TitleSpec]) -> bytes:
 
 def build_ptt_srpt(titles: list[TitleSpec]) -> bytes:
     """Chapter search pointers: for each title, its chapters as (pgc, program)."""
+    return _chapter_table(
+        [
+            [(index, program) for program in range(1, len(title.chapter_cells) + 1)]
+            for index, title in enumerate(titles, 1)
+        ]
+    )
+
+
+def with_chapters(vts: bytes, chapters: list[list[tuple[int, int]]]) -> bytes:
+    """The same title set with another table of chapters, which has to fit in its sector."""
+    at = struct.unpack_from(">I", vts, 0xC8)[0] * SECTOR
+    return vts[:at] + _sectors(_chapter_table(chapters)) + vts[at + SECTOR :]
+
+
+def _chapter_table(titles: list[list[tuple[int, int]]]) -> bytes:
     header_size = 8 + len(titles) * 4
     body = bytearray()
     offsets: list[int] = []
-    for index, title in enumerate(titles):
+    for chapters in titles:
         offsets.append(header_size + len(body))
-        for program in range(1, len(title.chapter_cells) + 1):
-            body += struct.pack(">HH", index + 1, program)
+        for chain, program in chapters:
+            body += struct.pack(">HH", chain, program)
 
     out = bytearray()
     out += struct.pack(">HH", len(titles), 0)
@@ -170,19 +222,38 @@ def build_tt_srpt(titles: list[tuple[int, int, int]]) -> bytes:
     return bytes(out)
 
 
-def build_vmg(titles: list[tuple[int, int, int]], title_set_count: int) -> bytes:
+def build_vmg(
+    titles: list[tuple[int, int, int]],
+    title_set_count: int,
+    *,
+    first_play: TitleSpec | None = None,
+    menus: Menus | None = None,
+) -> bytes:
     """``VIDEO_TS.IFO``: the disc's own table of contents."""
     header = bytearray(SECTOR)
     header[0x00:0x0C] = b"DVDVIDEO-VMG"
     header[0x21] = 0x11  # specification version 1.1
+    # One disc of one, and its first side.
+    struct.pack_into(">HHB", header, 0x26, 1, 1, 1)
     struct.pack_into(">H", header, 0x3E, title_set_count)
     struct.pack_into(">I", header, 0x80, SECTOR - 1)
     struct.pack_into(">I", header, 0xC4, 1)  # TT_SRPT lives in sector 1
 
     tt_srpt = _sectors(build_tt_srpt(titles))
-    struct.pack_into(">I", header, 0x0C, (SECTOR + len(tt_srpt)) // SECTOR - 1)
-    struct.pack_into(">I", header, 0x1C, (SECTOR + len(tt_srpt)) // SECTOR - 1)
-    return bytes(header) + tt_srpt
+    pgci_ut = _sectors(build_pgci_ut(menus)) if menus else b""
+    if pgci_ut:
+        struct.pack_into(">I", header, 0xC8, 1 + len(tt_srpt) // SECTOR)
+    if first_play is not None:
+        # The program a disc starts with sits in the first sector, after the
+        # rest of the table there.
+        chain = build_pgc(first_play)
+        struct.pack_into(">I", header, 0x84, 0x400)
+        header[0x400 : 0x400 + len(chain)] = chain
+    total = SECTOR + len(tt_srpt) + len(pgci_ut)
+    # The table and its copy, and then the table alone.
+    struct.pack_into(">I", header, 0x0C, 2 * total // SECTOR - 1)
+    struct.pack_into(">I", header, 0x1C, total // SECTOR - 1)
+    return bytes(header) + tt_srpt + pgci_ut
 
 
 def build_vts(
@@ -190,13 +261,23 @@ def build_vts(
     *,
     audio_languages: tuple[str, ...] = ("en",),
     subtitle_languages: tuple[str, ...] = (),
-    menus: dict[str, TitleSpec] | None = None,
+    menus: Menus | None = None,
+    menu_video: int = 0,
+    clocks: dict[int, tuple[int, tuple[int, ...]]] | None = None,
+    named: int | None = None,
 ) -> bytes:
-    """``VTS_nn_0.IFO``: one title set's chains, chapters and streams."""
+    """``VTS_nn_0.IFO``: one title set's chains, chapters and streams.
+
+    ``clocks`` is where a chain has got to every so many seconds, by its number.
+    With ``named``, only so many of the chains are titles. No title starts with
+    the ones after them.
+    """
     header = bytearray(SECTOR)
     header[0x00:0x0C] = b"DVDVIDEO-VTS"
     header[0x21] = 0x11
 
+    struct.pack_into(">H", header, 0x100, menu_video)
+    struct.pack_into(">H", header, 0x200, menu_video)
     header[0x203] = len(audio_languages)
     for index, language in enumerate(audio_languages):
         base = 0x204 + index * 8
@@ -208,10 +289,10 @@ def build_vts(
     header[0x255] = len(subtitle_languages)
     for index, language in enumerate(subtitle_languages):
         base = 0x256 + index * 6
-        header[base] = 1 << 2
+        header[base] = 1  # and here it is in bits 0-1
         header[base + 2 : base + 4] = language.encode("latin-1")[:2].ljust(2, b" ")
 
-    ptt_srpt = _sectors(build_ptt_srpt(titles))
+    ptt_srpt = _sectors(build_ptt_srpt(titles[:named]))
     pgcit = _sectors(build_pgcit(titles))
     pgci_ut = _sectors(build_pgci_ut(menus)) if menus else b""
 
@@ -228,11 +309,26 @@ def build_vts(
         ">I", header, 0xC4, pgci_ut_sector + len(pgci_ut) // SECTOR
     )
 
-    total = SECTOR + len(ptt_srpt) + len(pgcit) + len(pgci_ut)
+    clock = _sectors(_build_clocks(clocks, len(titles))) if clocks else b""
+    if clock:
+        struct.pack_into(">I", header, 0xD4, pgci_ut_sector + len(pgci_ut) // SECTOR)
+
+    total = SECTOR + len(ptt_srpt) + len(pgcit) + len(pgci_ut) + len(clock)
     struct.pack_into(">I", header, 0x1C, total // SECTOR - 1)
     struct.pack_into(">I", header, 0x0C, total // SECTOR - 1)
     struct.pack_into(">I", header, 0x80, total - 1)
-    return bytes(header) + ptt_srpt + pgcit + pgci_ut
+    return bytes(header) + ptt_srpt + pgcit + pgci_ut + clock
+
+
+def _build_clocks(clocks: dict[int, tuple[int, tuple[int, ...]]], chains: int) -> bytes:
+    """``VTS_TMAPTI``: one table for each chain."""
+    offsets, tables = [], b""
+    for number in range(1, chains + 1):
+        seconds, sectors = clocks.get(number, (0, ()))
+        offsets.append(8 + 4 * chains + len(tables))
+        tables += struct.pack(f">BBH{len(sectors)}I", seconds, 0, len(sectors), *sectors)
+    start = struct.pack(">HHI", chains, 0, 8 + 4 * chains + len(tables) - 1)
+    return start + struct.pack(f">{chains}I", *offsets) + tables
 
 
 def write_video_ts(
@@ -310,7 +406,8 @@ class ButtonSpec:
     left: int = 0
     right: int = 0
     auto_action: bool = False
-    colour_set: int = 0
+    #: Which of the three colour sets lights it, counted from 1. 0 is none.
+    colour_set: int = 1
 
 
 class _BitPacker:
@@ -375,7 +472,11 @@ def build_pci(
     highlight_start_pts: int = 0,
     highlight_end_pts: int = 0,
     colour_sets: tuple[tuple[int, int], ...] = ((SELECTED_COLOURS, ACTION_COLOURS),),
+    groups: int = 0,
+    other_buttons: dict[int, ButtonSpec] | None = None,
 ) -> bytes:
+    """``groups`` is the word about the shapes the buttons are for, and
+    ``other_buttons`` are the ones of the other shapes, by their place from 0."""
     payload = bytearray(PCI_PES_LENGTH - 1)
     struct.pack_into(">I", payload, 0x00, 0)  # nv_pck_lbn
     struct.pack_into(">I", payload, 0x0C, start_pts)
@@ -386,6 +487,7 @@ def build_pci(
         struct.pack_into(">H", payload, HLI_OFFSET, 1)
         struct.pack_into(">I", payload, HLI_OFFSET + 2, highlight_start_pts or start_pts)
         struct.pack_into(">I", payload, HLI_OFFSET + 6, highlight_end_pts or end_pts)
+        struct.pack_into(">H", payload, HLI_OFFSET + 0x0E, groups)
         payload[HLI_OFFSET + 0x10] = 0  # btn_ofn
         payload[HLI_OFFSET + 0x11] = len(buttons)
         payload[HLI_OFFSET + 0x14] = selected
@@ -395,7 +497,7 @@ def build_pci(
             base = HLI_OFFSET + 22 + index * 8
             struct.pack_into(">I", payload, base, selection)
             struct.pack_into(">I", payload, base + 4, action)
-        for index, button in enumerate(buttons):
+        for index, button in [*enumerate(buttons), *(other_buttons or {}).items()]:
             base = BTNI_OFFSET + index * BTNI_SIZE
             payload[base : base + BTNI_SIZE] = build_button(button)
     return bytes(payload)
@@ -418,9 +520,12 @@ def build_nav_pack(
     vobu_sectors: int,
     buttons: tuple[ButtonSpec, ...] = (),
     selected: int = 1,
+    activated: int = 0,
     vob_id: int = 1,
     cell_id: int = 1,
     colour_sets: tuple[tuple[int, int], ...] = ((SELECTED_COLOURS, ACTION_COLOURS),),
+    groups: int = 0,
+    other_buttons: dict[int, ButtonSpec] | None = None,
 ) -> bytes:
     """One 2048-byte NAV pack, the way a real VOBU starts."""
     out = bytearray()
@@ -439,7 +544,10 @@ def build_nav_pack(
         end_pts=end_pts,
         buttons=buttons,
         selected=selected,
+        activated=activated,
         colour_sets=colour_sets,
+        groups=groups,
+        other_buttons=other_buttons,
     )
     out += b"\x00\x00\x01\xbf" + struct.pack(">H", PCI_PES_LENGTH) + b"\x00" + pci
 
@@ -469,10 +577,15 @@ MENU_IDS = {
 }
 
 
-def build_pgci_ut(menus: dict[str, TitleSpec], language: str = "en") -> bytes:
-    """One language unit holding a chain per menu kind."""
-    kinds = list(menus)
-    chains = [build_pgc(menus[kind]) for kind in kinds]
+def build_pgci_ut(menus: Menus, language: str = "en") -> bytes:
+    """One language unit holding a chain per menu.
+
+    A menu's kind is what a remote control calls it. One without a kind, "", is
+    a page that only another page leads to.
+    """
+    pairs = list(menus.items()) if isinstance(menus, dict) else list(menus)
+    kinds = [kind for kind, _chain in pairs]
+    chains = [build_pgc(chain) for _kind, chain in pairs]
 
     unit_header = 8 + len(chains) * 8
     unit_body = bytearray()
@@ -486,7 +599,7 @@ def build_pgci_ut(menus: dict[str, TitleSpec], language: str = "en") -> bytes:
     unit += struct.pack(">I", unit_header + len(unit_body) - 1)
     for kind, offset in zip(kinds, offsets, strict=True):
         # The top bit marks an entry point; the low nibble says which menu.
-        unit += bytes((0x80 | MENU_IDS[kind], 0))
+        unit += bytes((0x80 | MENU_IDS[kind] if kind else 0, 0))
         unit += struct.pack(">H", 0)
         unit += struct.pack(">I", offset)
     unit += unit_body
@@ -496,7 +609,7 @@ def build_pgci_ut(menus: dict[str, TitleSpec], language: str = "en") -> bytes:
     out += struct.pack(">HH", 1, 0)  # one language unit
     out += struct.pack(">I", table_header + len(unit) - 1)
     out += language.encode("latin-1")[:2].ljust(2, b" ")
-    out += bytes((0, 0x80 | MENU_IDS["root"]))
+    out += bytes((0, 0x80))  # there is a main menu among them
     out += struct.pack(">I", table_header)
     out += unit
     return bytes(out)

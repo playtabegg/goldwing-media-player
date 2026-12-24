@@ -219,6 +219,19 @@ class TestWhenSomethingGoesWrong:
         window.engine._position = 0
         assert window._looks_like_css()
 
+    def test_goldwings_own_no_is_not_called_encryption(self, window, menu_dvd, monkeypatch):
+        from wti_player.engine.base import EngineEvent
+        from wti_player.optical.identify import DiscKind, DiscProfile
+
+        window.profile = DiscProfile(kind=DiscKind.DVD_VIDEO, root=menu_dvd)
+        window._playing_started = False
+        locked = []
+        monkeypatch.setattr(window, "_say_locked", lambda *words: locked.append(words))
+        why = "Not ours: /usr/lib/libdvdcss.so.2"
+        window._on_engine_event(EngineEvent(state=PlaybackState.ERROR, message=why, refused=True))
+        assert locked == []
+        assert why in window.banner.message()
+
     def test_closing_stops_every_timer(self, window):
         window.close()
         for name in ("_drive_timer", "_tick", "_chrome_timer", "_pad_timer"):

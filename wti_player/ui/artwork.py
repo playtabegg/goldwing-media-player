@@ -34,7 +34,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
-from . import theme
+from . import sharp, theme
 
 #: No cover is worth more pixels than this. A disc could carry a 6000px
 #: scan, and scaling one of those on the interface thread is a visible stall.
@@ -211,14 +211,15 @@ class CoverPlate(QWidget):
         painter.setClipPath(path)
 
         if self._pixmap is not None and not self._pixmap.isNull():
-            scaled = self._pixmap.scaled(
+            scaled = sharp.scaled(
+                self._pixmap,
                 self.size(),
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
+                sharp.ratio(self),
             )
             offset = QPointF(
-                (self.width() - scaled.width()) / 2,
-                (self.height() - scaled.height()) / 2,
+                (self.width() - sharp.width(scaled)) / 2,
+                (self.height() - sharp.height(scaled)) / 2,
             )
             painter.drawPixmap(offset, scaled)
         else:
@@ -316,15 +317,16 @@ class DiscFace(QWidget):
     def _paint_label(self, painter: QPainter, area: QRectF) -> None:
         assert self._pixmap is not None
         target = QSize(int(area.width()), int(area.height()))
-        scaled = self._pixmap.scaled(
+        scaled = sharp.scaled(
+            self._pixmap,
             target,
             Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            Qt.TransformationMode.SmoothTransformation,
+            sharp.ratio(self),
         )
         painter.drawPixmap(
             QPointF(
-                area.x() + (area.width() - scaled.width()) / 2,
-                area.y() + (area.height() - scaled.height()) / 2,
+                area.x() + (area.width() - sharp.width(scaled)) / 2,
+                area.y() + (area.height() - sharp.height(scaled)) / 2,
             ),
             scaled,
         )
@@ -377,13 +379,13 @@ class DiscFace(QWidget):
 
 
 def _paint_product_render(painter: QPainter, pixmap: QPixmap, size: QSize) -> None:
-    scaled = pixmap.scaled(
-        size,
-        Qt.AspectRatioMode.KeepAspectRatio,
-        Qt.TransformationMode.SmoothTransformation,
+    scaled = sharp.scaled(
+        pixmap, size, Qt.AspectRatioMode.KeepAspectRatio, sharp.ratio(painter.device())
     )
     painter.drawPixmap(
-        QPointF((size.width() - scaled.width()) / 2, (size.height() - scaled.height()) / 2),
+        QPointF(
+            (size.width() - sharp.width(scaled)) / 2, (size.height() - sharp.height(scaled)) / 2
+        ),
         scaled,
     )
 

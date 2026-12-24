@@ -17,9 +17,12 @@ PCI (substream 0x00) with the presentation and highlight information, and DSI
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
+from .. import repairs
 from .bitreader import BitReader, TruncatedError
 
 SECTOR = 2048
@@ -59,7 +62,8 @@ class Button:
     right: int
     #: True when moving onto this button runs it, without a second press.
     auto_action: bool
-    #: Which of the four highlight colour sets this button uses.
+    #: Which of the three highlight colour sets this button uses, counted from
+    #: one. Zero is none of them.
     colour_set: int
     #: The eight raw bytes of the DVD command this button runs.
     command: bytes
@@ -157,7 +161,7 @@ class Highlight:
     #: 1-based. A button that acts as if activated when the menu appears.
     activated_button: int
     buttons: tuple[Button, ...]
-    #: Three of them, one per button group. A button says which it uses.
+    #: Three of them. A button says which it uses.
     colour_sets: tuple[ColourSet, ...] = ()
 
     @property
@@ -181,6 +185,13 @@ class Highlight:
         if button is None or not self.colour_sets:
             return None
         index = min(button.colour_set, len(self.colour_sets) - 1)
+        if repairs.ON:
+            # A disc counts its three sets from one. Zero is a button that
+            # does not change its look, and dvdauthor writes every set but the
+            # first one empty: counted from zero, no button of it ever lit up.
+            if not 1 <= button.colour_set <= len(self.colour_sets):
+                return None
+            index = button.colour_set - 1
         chosen = self.colour_sets[index]
         return chosen if chosen.is_set else None
 
@@ -207,10 +218,26 @@ class NavPack:
         return self.highlight is not None and self.highlight.has_buttons
 
 
-def _parse_buttons(payload: bytes, count: int) -> tuple[Button, ...]:
+def _first_wide_button(groups: int) -> int:
+    """Where the buttons for a picture that is shown whole begin.
+
+    A 16:9 menu can have its buttons two or three times over, for the shapes an
+    old television squeezes the picture into. The thirty-six places are shared
+    out evenly, and every group says which shapes it is for: 1 is wide, 2 is
+    between two bars, 4 is with the sides cut off.
+    """
+    count = (groups >> 12) & 0x03
+    if not repairs.ON or count < 2:
+        return 0
+    shapes = [(groups >> shift) & 0x07 for shift in (8, 4, 0)][:count]
+    wide = next((at for at, shape in enumerate(shapes) if shape & 1), 0)
+    return wide * (MAX_BUTTONS // count)
+
+
+def _parse_buttons(payload: bytes, count: int, first: int = 0) -> tuple[Button, ...]:
     buttons: list[Button] = []
-    for index in range(min(count, MAX_BUTTONS)):
-        base = _BTNI_OFFSET + index * _BTNI_SIZE
+    for index in range(min(count, MAX_BUTTONS - first)):
+        base = _BTNI_OFFSET + (first + index) * _BTNI_SIZE
         if base + _BTNI_SIZE > len(payload):
             break
         reader = BitReader(payload, base)
@@ -268,7 +295,7 @@ def parse_pci(payload: bytes) -> tuple[int, int, Highlight | None]:
     highlight_start = reader.u32()
     highlight_end = reader.u32()
     reader.u32()  # btn_se_e_ptm
-    reader.u16()  # button groups and their display types
+    groups = reader.u16()  # button groups and their display types
     reader.u8()  # btn_ofn: where this group's buttons start
     button_count = reader.u8()
     reader.u8()  # nsl_btn_ns
@@ -288,7 +315,7 @@ def parse_pci(payload: bytes) -> tuple[int, int, Highlight | None]:
             end_pts=highlight_end,
             selected_button=selected,
             activated_button=activated,
-            buttons=_parse_buttons(payload, button_count),
+            buttons=_parse_buttons(payload, button_count, _first_wide_button(groups)),
             colour_sets=_parse_colour_sets(payload),
         ),
     )
@@ -362,6 +389,28 @@ def parse_nav_sector(sector: bytes, offset: int = 0) -> NavPack | None:
     )
 
 
+def is_scrambled(sector: bytes) -> bool:
+    """Does this sector of video say that it is scrambled?
+
+    Every packet of picture, sound or subtitles has two bits in its header for
+    exactly this, and the header is in the clear on a locked disc as well, or
+    a licensed player could not tell what to unlock. Reading them unlocks
+    nothing. Navigation packets have no such bits and are never scrambled.
+    """
+    if len(sector) < SECTOR or not sector.startswith(PACK_START) or sector[4] & 0xC0 != 0x40:
+        return False
+    position = 14 + (sector[13] & 0x07)  # the pack header, and its padding
+    while position + 9 <= SECTOR and sector[position : position + 3] == b"\x00\x00\x01":
+        stream = sector[position + 3]
+        flags = sector[position + 6]
+        # Private stream 1, then every sound and picture stream. The top two
+        # bits are always 10 in a header of this kind.
+        if (stream == 0xBD or 0xC0 <= stream <= 0xEF) and flags & 0xC0 == 0x80 and flags & 0x30:
+            return True
+        position += 6 + int.from_bytes(sector[position + 4 : position + 6], "big")
+    return False
+
+
 #: How far into a VOB to look before giving up. A menu VOB is small; a
 #: feature's is gigabytes, and on an optical drive at a few megabytes a second
 #: an unbounded scan is a hang rather than a search.
@@ -369,9 +418,9 @@ MAX_SCAN_BYTES = 64 * 1024 * 1024
 
 
 def read_nav_packs(
-    path: Path, *, limit: int | None = None, max_bytes: int = MAX_SCAN_BYTES
+    path: Path, *, limit: int | None = None, start: int = 0, max_bytes: int = MAX_SCAN_BYTES
 ) -> list[NavPack]:
-    """Every NAV pack in a VOB, in file order.
+    """Every NAV pack in a VOB, in file order. From ``start`` to ``max_bytes``.
 
     A VOB's NAV packs sit at VOBU boundaries, and each one says how long its
     VOBU is, so this skips from one to the next rather than reading every
@@ -380,28 +429,47 @@ def read_nav_packs(
     """
     packs: list[NavPack] = []
     try:
-        with path.open("rb") as handle:
-            offset = 0
-            while offset < max_bytes:
-                sector = handle.read(SECTOR)
-                if len(sector) < SECTOR:
-                    break
-                pack = parse_nav_sector(sector, offset)
-                if pack is not None:
-                    packs.append(pack)
-                    if limit is not None and len(packs) >= limit:
-                        break
-                    # The DSI says how long this VOBU is, so the next NAV pack
-                    # is exactly that far on. Skipping to it turns reading a
-                    # feature-length VOB from minutes into moments.
-                    if pack.vobu_sectors > 1:
-                        skip = (pack.vobu_sectors - 1) * SECTOR
-                        handle.seek(skip, 1)
-                        offset += skip
-                offset += SECTOR
+        for pack in _nav_packs(path, start, max_bytes):
+            packs.append(pack)
+            if limit is not None and len(packs) >= limit:
+                break
     except OSError:
         return packs
     return packs
+
+
+def _nav_packs(path: Path, start: int, max_bytes: int) -> Iterator[NavPack]:
+    with path.open("rb") as handle:
+        offset = start
+        handle.seek(start)
+        while offset < max_bytes:
+            sector = handle.read(SECTOR)
+            if len(sector) < SECTOR:
+                return
+            pack = parse_nav_sector(sector, offset)
+            if pack is not None:
+                yield pack
+                # The DSI says how long this VOBU is, so the next NAV pack
+                # is exactly that far on. Skipping to it turns reading a
+                # feature-length VOB from minutes into moments.
+                if pack.vobu_sectors > 1:
+                    skip = (pack.vobu_sectors - 1) * SECTOR
+                    handle.seek(skip, 1)
+                    offset += skip
+            offset += SECTOR
+
+
+def menu_between(path: Path, first: int, last: int) -> Highlight | None:
+    """The buttons on the first picture that has any, in these sectors of a VOB.
+
+    A disc that cannot be read there is an error, and not a page without buttons.
+    """
+    begin = first * SECTOR
+    end = min((last + 1) * SECTOR, begin + MAX_SCAN_BYTES)
+    for pack in islice(_nav_packs(path, begin, end), 256):
+        if pack.has_menu:
+            return pack.highlight
+    return None
 
 
 def first_menu(path: Path) -> Highlight | None:

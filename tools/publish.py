@@ -187,7 +187,9 @@ def write_sha256(path: Path) -> tuple[Path, str]:
     """`<installer>.sha256` in the `sha256sum` shape, beside the file."""
     digest = sha256(path)
     sidecar = path.with_name(path.name + ".sha256")
-    sidecar.write_text(f"{digest}  {path.name}\n", encoding="utf-8")
+    # The same line ending on every system: a Mac's shasum takes a Windows one
+    # for a part of the file's name.
+    sidecar.write_text(f"{digest}  {path.name}\n", encoding="utf-8", newline="\n")
     return sidecar, digest
 
 
@@ -272,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"signed by {subject}")
     print(f"sha256 {digest}  -> {sidecar.name}")
     print()
-    print("Paste into Vercel (Production), then redeploy:")
+    print("After the release is public, paste into Vercel (Production), then redeploy:")
     for line in env_lines(url, digest):
         print(f"  {line}")
     return 0

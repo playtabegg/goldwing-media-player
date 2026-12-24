@@ -52,6 +52,7 @@ class PreviewPanel(QWidget):
 
         self._tree = QTreeWidget()
         self._tree.setHeaderHidden(True)
+        self._tree.setAccessibleName(strings.FILES)
         self._tree.setColumnCount(2)
         layout.addWidget(self._tree, 1)
 

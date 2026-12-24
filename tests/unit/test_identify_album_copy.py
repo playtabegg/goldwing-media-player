@@ -10,7 +10,7 @@ from wti_player.optical.identify import DiscKind, identify
 
 def _album(tmp_path: Path, with_meta: bool) -> Path:
     root = tmp_path / "album"
-    root.mkdir()
+    root.mkdir(parents=True)
     (root / "album.cue").write_text('FILE "01.wav" WAVE\n  TRACK 01 AUDIO\n', encoding="utf-8")
     for n in (1, 2, 3):
         (root / f"{n:02d}.wav").write_bytes(b"RIFF" + b"\0" * 40)
@@ -39,3 +39,8 @@ def test_the_copy_carries_its_document(tmp_path: Path) -> None:
     profile = identify(_album(tmp_path, with_meta=True))
     assert profile.kind == DiscKind.AUDIO_CD
     assert profile.meta is not None
+
+
+def test_the_windows_title_may_say_what_the_page_says(tmp_path: Path) -> None:
+    assert identify(_album(tmp_path / "a", with_meta=True)).album == "Songs"
+    assert identify(_album(tmp_path / "b", with_meta=False)).album == "album"

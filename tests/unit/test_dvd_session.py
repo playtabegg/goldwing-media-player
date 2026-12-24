@@ -163,6 +163,7 @@ class TestWhatTheSurfaceIsGiven:
             "chain_palette",
             "highlight_palette",
             "highlight_alpha",
+            "shape",
         }
         assert len(presentation["chain_palette"]) == 16
         assert presentation["subpicture"] is not None

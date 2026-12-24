@@ -16,11 +16,13 @@ all, and it says what it is waiting for.
 
 from __future__ import annotations
 
+import sys
 from enum import Enum
 from itertools import pairwise
+from math import ceil
 
 from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QPen
+from PyQt6.QtGui import QColor, QFontMetrics, QFontMetricsF, QPainter, QPen
 from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -31,9 +33,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .. import strings
+from .. import repairs, strings
 from ..engine.base import PlaybackState, Track
-from . import icons, theme
+from ..inputs.actions import VOLUME_STEP
+from . import icons, reach, theme
 
 
 class Mode(Enum):
@@ -155,7 +158,7 @@ class PrimaryButton(QPushButton):
         painter.end()
 
 
-class ScrubBar(QWidget):
+class ScrubBar(reach.BarBase):
     """Position, and the disc's chapters, across the whole window.
 
     Painted rather than assembled from a QSlider because of the ticks: a
@@ -184,6 +187,9 @@ class ScrubBar(QWidget):
         self._hover_x: int | None = None
         self._dragging = False
         self._enabled = False
+        if isinstance(self, reach.SpokenBar):
+            reach.name_plainly(self, strings.TIMELINE)
+            self.moved.connect(self._go_to)
 
     # -- what the window pushes in ----------------------------------------
 
@@ -194,6 +200,11 @@ class ScrubBar(QWidget):
         self._enabled = duration_ms > 0
         if changed and not self._dragging:
             self.update()
+        if isinstance(self, reach.SpokenBar) and not self._dragging:
+            self.say(
+                round(100 * self._fraction()),
+                strings.where_in(self._position_ms, self._duration_ms),
+            )
 
     def set_chapters(self, chapters: list[tuple[int, str]]) -> None:
         """``(start_ms, name)`` for each chapter. Names may be empty."""
@@ -249,6 +260,8 @@ class ScrubBar(QWidget):
                     handle * 2,
                 )
             )
+        if self.hasFocus():
+            reach.paint_focus(painter, QRectF(0, 5, width, self.height() - 10))
         painter.end()
 
     def _paint_ticks(self, painter: QPainter, top: float, thickness: float, width: int) -> None:
@@ -315,6 +328,12 @@ class ScrubBar(QWidget):
         self._position_ms = int(self._duration_ms * fraction)
         self.scrubbed.emit(self._position_ms)
         self.update()
+
+    def _go_to(self, percent: int) -> None:
+        """VoiceOver moved the timeline: a place, and not a drag towards one."""
+        if self._enabled:
+            self._scrub_to(self.width() * percent / 100)
+            self.seek.emit(self._position_ms)
 
     def hover_readout(self) -> tuple[int, int, str] | None:
         """``(x, milliseconds, chapter)`` under the pointer, or ``None``."""
@@ -394,6 +413,103 @@ class KeyCap(QWidget):
         painter.end()
 
 
+class ClockLabel(QLabel):
+    """A running time. Each digit has a place of its own, so the others stay still.
+
+    The typeface has digits of one width, but Qt can only ask for them from
+    6.7 on, and the app for Intel Macs has an older one. There the places are
+    as wide as those digits would have been.
+    """
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setFont(theme.tabular(theme.ui_font(12)))
+
+    def _places(self) -> list[float]:
+        metrics = QFontMetricsF(theme.tabular(self.font()))
+        widths = [metrics.horizontalAdvance(digit) for digit in "0123456789"]
+        one = max(widths) if max(widths) - min(widths) < 0.1 else max(widths) * 0.9
+        return [one if c.isdigit() else metrics.horizontalAdvance(c) for c in self.text()]
+
+    def sizeHint(self) -> QSize:
+        return QSize(ceil(sum(self._places())), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setFont(theme.tabular(self.font()))
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        places = self._places()
+        left = self.width() - sum(places) if self.alignment() & Qt.AlignmentFlag.AlignRight else 0.0
+        for character, wide in zip(self.text(), places, strict=True):
+            # Wider than its place, so a digit is never cut at the side.
+            box = QRectF(left - wide, 0, wide * 3, self.height())
+            painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter), character)
+            left += wide
+
+
+class ChapterLabel(QLabel):
+    """The chapter's name, shortened when the bar is short of room.
+
+    A plain label asks for the whole width of its words, so a disc with one
+    long chapter name kept the window from being made any narrower than that.
+    """
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event) -> None:
+        words = self.text()
+        room = self.contentsRect()
+        short = self.fontMetrics().elidedText(words, Qt.TextElideMode.ElideRight, room.width())
+        if short == words:
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(room, int(self.alignment()), short)
+        painter.end()
+
+
+class TrackBox(QComboBox):
+    """The sound or the subtitles, as wide as its longest name when there is room."""
+
+    NARROW = 84
+
+    def minimumSizeHint(self) -> QSize:
+        full = super().minimumSizeHint()
+        return QSize(min(self.NARROW, full.width()), full.height())
+
+
+class KeyRow(QWidget):
+    """The keycaps. One that does not fit whole is left out, the last one first."""
+
+    SPACING = 16
+
+    def __init__(self, caps: list[KeyCap], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._caps = caps
+        for cap in caps:
+            cap.setParent(self)
+
+    def sizeHint(self) -> QSize:
+        width = sum(cap.width() for cap in self._caps) + self.SPACING * (len(self._caps) - 1)
+        return QSize(width, max(cap.height() for cap in self._caps))
+
+    def minimumSizeHint(self) -> QSize:
+        return self._caps[0].size()
+
+    def resizeEvent(self, event) -> None:
+        left = 0
+        for cap in self._caps:
+            cap.move(left, (self.height() - cap.height()) // 2)
+            cap.setVisible(left + cap.width() <= self.width())
+            left += cap.width() + self.SPACING
+        super().resizeEvent(event)
+
+
 class TransportBar(QWidget):
     """Transport controls. Emits intent; the window decides what to do."""
 
@@ -452,14 +568,12 @@ class TransportBar(QWidget):
         self._menu = IconButton("menu", strings.BACK_TO_MENU)
         self._menu.clicked.connect(self.top_menu.emit)
 
-        self._elapsed = QLabel("0:00")
+        self._elapsed = ClockLabel("0:00")
         self._elapsed.setObjectName("timecode")
-        self._elapsed.setFont(theme.tabular(theme.ui_font(12)))
-        self._chapter = QLabel("")
+        self._chapter = ChapterLabel("") if repairs.ON else QLabel("")
         self._chapter.setObjectName("note")
-        self._remaining = QLabel("0:00")
+        self._remaining = ClockLabel("0:00")
         self._remaining.setObjectName("timecodeMuted")
-        self._remaining.setFont(theme.tabular(theme.ui_font(12)))
         self._remaining.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         row.addWidget(self._previous)
@@ -478,17 +592,24 @@ class TransportBar(QWidget):
 
         # The keycaps live in the same row and swap in for the timecodes when
         # a disc menu is up. Same bar, different job.
-        self._keys = QWidget()
-        keys = QHBoxLayout(self._keys)
-        keys.setContentsMargins(0, 0, 0, 0)
-        keys.setSpacing(16)
-        for glyph, caption in (
-            ("← ↑ ↓ →", "move"),
-            ("Enter", "choose"),
-            ("Esc", "leave the menu"),
-        ):
-            keys.addWidget(KeyCap(glyph, caption))
-        keys.addStretch(1)
+        caps = [
+            KeyCap(glyph, caption)
+            for glyph, caption in (
+                ("← ↑ ↓ →", "move"),
+                ("Return" if sys.platform == "darwin" else "Enter", "choose"),
+                ("Esc", "leave the menu"),
+            )
+        ]
+        if repairs.ON:
+            self._keys = KeyRow(caps)
+        else:
+            self._keys = QWidget()
+            keys = QHBoxLayout(self._keys)
+            keys.setContentsMargins(0, 0, 0, 0)
+            keys.setSpacing(16)
+            for cap in caps:
+                keys.addWidget(cap)
+            keys.addStretch(1)
         self._keys.hide()
         row.addWidget(self._keys, 1)
 
@@ -496,14 +617,17 @@ class TransportBar(QWidget):
         row.addSpacing(6)
         row.addWidget(self._menu)
 
-        self._audio = QComboBox()
+        box = TrackBox if repairs.ON else QComboBox
+        self._audio = box()
         self._audio.setToolTip(strings.AUDIO_TRACK)
+        self._audio.setAccessibleName(strings.AUDIO_TRACK)
         self._audio.activated.connect(self._on_audio)
         self._audio.hide()
         row.addWidget(self._audio)
 
-        self._subtitles = QComboBox()
+        self._subtitles = box()
         self._subtitles.setToolTip(strings.SUBTITLES)
+        self._subtitles.setAccessibleName(strings.SUBTITLES)
         self._subtitles.activated.connect(self._on_subtitles)
         self._subtitles.hide()
         row.addWidget(self._subtitles)
@@ -593,9 +717,23 @@ class TransportBar(QWidget):
     def set_menu_available(self, available: bool) -> None:
         self._menu.setEnabled(available)
 
-    def set_tracks(self, audio: list[Track], subtitles: list[Track]) -> None:
+    def set_tracks(
+        self,
+        audio: list[Track],
+        subtitles: list[Track],
+        playing: tuple[int, int] | None = None,
+    ) -> None:
+        """``playing`` is the audio and subtitle track in use, when it is known.
+
+        Without it each box shows the first thing in its list, and on a film
+        with sound the first thing is "Audio off".
+        """
         self._fill(self._audio, audio, strings.AUDIO)
         self._fill(self._subtitles, subtitles, strings.SUBTITLES)
+        for box, track in zip((self._audio, self._subtitles), playing or (), strict=False):
+            row = box.findData(track)
+            if row >= 0:
+                box.setCurrentIndex(row)
 
     @staticmethod
     def _fill(box: QComboBox, tracks: list[Track], kind: str = "") -> None:
@@ -621,6 +759,8 @@ class TransportBar(QWidget):
     def set_fullscreen(self, on: bool) -> None:
         self._full.set_glyph("restore" if on else "fullscreen")
         self._full.setToolTip(strings.LEAVE_FULL_SCREEN if on else strings.FULL_SCREEN)
+        if repairs.ON:
+            self._full.setAccessibleName(self._full.toolTip())
 
     # -- internals ---------------------------------------------------------
 
@@ -669,7 +809,7 @@ class TransportBar(QWidget):
         self.subtitle_track_chosen.emit(int(self._subtitles.itemData(index)))
 
 
-class VolumeBar(QWidget):
+class VolumeBar(reach.BarBase):
     """Volume, as a short bar. Same drawing language as the scrub bar."""
 
     changed = pyqtSignal(int)
@@ -681,12 +821,37 @@ class VolumeBar(QWidget):
         self.setToolTip("Volume")
         self._value = 100
         self._hover = False
+        if isinstance(self, reach.SpokenBar):
+            reach.name_plainly(self, strings.VOLUME)
+            self.setSingleStep(VOLUME_STEP)
+            self.say(self._value)
+            self.moved.connect(self._choose)
 
     def set_value(self, percent: int) -> None:
         percent = max(0, min(100, percent))
         if percent != self._value:
             self._value = percent
             self.update()
+        if isinstance(self, reach.SpokenBar):
+            self.say(percent)
+
+    def _choose(self, percent: int) -> None:
+        self.set_value(percent)
+        self.changed.emit(self._value)
+
+    def keyPressEvent(self, event) -> None:
+        """The arrows, which only come here when Tab has: louder and quieter."""
+        by = {
+            Qt.Key.Key_Right: VOLUME_STEP,
+            Qt.Key.Key_Up: VOLUME_STEP,
+            Qt.Key.Key_Left: -VOLUME_STEP,
+            Qt.Key.Key_Down: -VOLUME_STEP,
+        }.get(event.key())
+        # A Mac calls every arrow key part of the keypad.
+        if by is None or event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
+            super().keyPressEvent(event)
+            return
+        self._choose(self._value + by)
 
     def enterEvent(self, event) -> None:
         self._hover = True
@@ -726,6 +891,8 @@ class VolumeBar(QWidget):
         if filled > 0:
             painter.setBrush(QColor(theme.MUTED if not self._hover else theme.NEAR))
             painter.drawRoundedRect(QRectF(0, top, filled, thickness), thickness / 2, thickness / 2)
+        if self.hasFocus():
+            reach.paint_focus(painter, QRectF(0, 7, self.width(), self.height() - 14))
         painter.end()
 
     def sizeHint(self) -> QSize:

@@ -1,0 +1,20 @@
+Changed for Goldwing Media Player on 23 December 2026. For libbluray 1.4.1.
+
+Play after a pause ended the program. When a paused film goes on, libbluray asks
+whether the current clip is a held picture. Once all of the title has been read
+there is no clip, and a player reads ahead of the picture, so a pause in the last
+seconds of a film was enough. 1.4.0 did not ask.
+
+--- a/src/libbluray/bluray.c
++++ b/src/libbluray/bluray.c
+@@ -3936,7 +3936,9 @@
+     }
+ 
+     /* If current clip is freezed, Still Off UO will certainly break playback */
+-    if (bd->st0.clip->still_mode >= BLURAY_STILL_TIME) {
++    /* CHANGED for Goldwing Media Player on 23 December 2026: there is no clip
++     * once all of the title has been read, and the player may still go on. */
++    if (bd->st0.clip && bd->st0.clip->still_mode >= BLURAY_STILL_TIME) {
+         if (bd->uo_restriction_level <= BLURAY_PLAYER_SETTING_UO_RESTRICTION_SAFE) {
+             return 0; // ignore UO restriction
+         }

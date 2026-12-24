@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..litter import spelled
 from .meta import SEARCH_PATHS
 
 EDITION_NAME = ".wti_edition.json"
@@ -101,7 +102,7 @@ class DiscEdition:
 def find_record(root: Path) -> Path | None:
     """The record, looked for beside each place a document can live."""
     for rel in SEARCH_PATHS:
-        candidate = (root / rel).parent / EDITION_NAME
+        candidate = spelled(root, *rel.split("/")[:-1], EDITION_NAME)
         if candidate.is_file():
             return candidate
     return None

@@ -10,6 +10,7 @@ nothing ever puts a traceback in front of a person.
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 
@@ -82,7 +83,9 @@ class TestOpening:
         window.open_path(game_disc)
         assert window.stack.currentWidget() is window.game
         # The window itself is not shown in this suite; isHidden is the local flag.
-        assert not window.game.menu_button.isHidden()
+        # The disc menu is a Windows program. A Mac and Linux are told so, and not offered it.
+        assert window.game.menu_button.isHidden() == (sys.platform != "win32")
+        assert ("needs Windows" in window.game.body.text()) == (sys.platform != "win32")
         assert not window.top_bar.home_button.isHidden()
 
     def test_someone_elses_game_does_not_offer_our_menu(self, window, tmp_path) -> None:

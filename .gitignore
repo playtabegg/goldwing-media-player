@@ -49,3 +49,6 @@ _design/menus/full/
 .env.*
 !.env.example
 *.log
+
+# --- Virtual environments ---
+.venv*/

@@ -24,6 +24,7 @@ gets those wrong sends somebody to the wrong part of a disc.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -45,8 +46,50 @@ SPRM_HIGHLIGHTED_BUTTON = 8
 #: ``button * 1024``); a menu that reads it back compares against that.
 SPRM_BUTTON_SCALE = 1024
 SPRM_NAV_TIMER = 9
+SPRM_MENU_LANGUAGE = 0
 SPRM_PARENTAL_LEVEL = 13
+SPRM_VIDEO_CONFIG = 14
+SPRM_AUDIO_LANGUAGE = 16
+SPRM_SUBTITLE_LANGUAGE = 18
+SPRM_REGION = 20
+#: What the two stream registers hold before anybody has chosen.
+NO_AUDIO_CHOSEN = 15
+NO_SUBTITLE_CHOSEN = 62
+#: In the subtitle register: they are to be shown, and not only chosen.
+SUBTITLES_ON = 0x40
 SPRM_PLAYER_CONFIG = 16
+
+
+def chosen_sound(system: list[int]) -> int | None:
+    """Which of a title's sounds is wanted, counted from 0. ``None`` is the disc's own."""
+    number = system[SPRM_AUDIO_STREAM]
+    return number if number < 8 else None
+
+
+def chosen_subtitles(system: list[int]) -> int | None:
+    """Which of its subtitles are to be shown, counted from 0. ``None`` is none."""
+    number = system[SPRM_SUBTITLE_STREAM]
+    return number & 0x3F if number & SUBTITLES_ON and number & 0x3F < 32 else None
+
+
+def choose_sound(system: list[int], number: int | None) -> None:
+    system[SPRM_AUDIO_STREAM] = NO_AUDIO_CHOSEN if number is None else number
+
+
+def choose_subtitles(system: list[int], number: int | None) -> None:
+    """``None`` hides them. Which ones they were stays known, as on any player."""
+    if number is None:
+        system[SPRM_SUBTITLE_STREAM] &= ~SUBTITLES_ON
+    else:
+        system[SPRM_SUBTITLE_STREAM] = SUBTITLES_ON | number
+
+
+def choose(system: list[int], chosen: Mapping[int, int | None]) -> None:
+    """What somebody chose, by the register it belongs in: the sound's or the subtitles'."""
+    if SPRM_AUDIO_STREAM in chosen:
+        choose_sound(system, chosen[SPRM_AUDIO_STREAM])
+    if SPRM_SUBTITLE_STREAM in chosen:
+        choose_subtitles(system, chosen[SPRM_SUBTITLE_STREAM])
 
 
 class Op(Enum):
@@ -251,6 +294,18 @@ def _decode_link(word: int, raw: bytes) -> Instruction:
     return Instruction(op=Op.UNKNOWN, raw=raw, note=f"link operation {operation}")
 
 
+def chain_linked_to(command: bytes) -> int | None:
+    """The chain of its own title set that a command may go on in.
+
+    Whatever it asks first, or sets with it: this is for whoever wants to know
+    where a disc can go, and :func:`decode` for whoever is on the way there.
+    """
+    word = _word(command)
+    kind = getbits(word, 63, 3)
+    links = kind in (2, 3) or (kind == 1 and not getbits(word, 60, 1))
+    return getbits(word, 14, 15) if links and getbits(word, 51, 4) == 4 else None
+
+
 def _decode_jump(word: int, raw: bytes) -> Instruction:
     """The jump and call family: leaving for another title or another menu."""
     operation = getbits(word, 51, 4)
@@ -411,6 +466,18 @@ def decode(command: bytes) -> Instruction:
     )
 
 
+def _nothing_restricted() -> list[int]:
+    """The system registers before anything is known, with no region and no limit.
+
+    A player with no parental restriction set answers "adult", which is what
+    discs expect when they ask. And we have no business enforcing regions on a
+    disc somebody owns.
+    """
+    system = [0] * SPRM_COUNT
+    system[SPRM_PARENTAL_LEVEL] = 0xF
+    return system
+
+
 @dataclass
 class Registers:
     """A DVD's registers: sixteen general, twenty-four system.
@@ -421,15 +488,36 @@ class Registers:
     """
 
     general: list[int] = field(default_factory=lambda: [0] * GPRM_COUNT)
-    system: list[int] = field(default_factory=lambda: [0] * SPRM_COUNT)
+    system: list[int] = field(default_factory=lambda: _nothing_restricted())
 
-    def __post_init__(self) -> None:
-        # A player with no parental restriction set answers "adult", which is
-        # what discs expect when they ask.
-        self.system[SPRM_PARENTAL_LEVEL] = 0xF
-        # Region-free: we have no business enforcing regions on a disc
-        # somebody owns.
-        self.system[SPRM_PLAYER_CONFIG] = 0
+    @classmethod
+    def of_a_player(cls) -> Registers:
+        """The registers as a player has them when a disc goes in.
+
+        A disc asks them questions before it shows its first page: which
+        language is wanted, which button was lit, is this a wide screen.
+        """
+        fresh = cls()
+        english = int.from_bytes(b"en", "big")
+        for register, value in {
+            SPRM_MENU_LANGUAGE: english,
+            SPRM_AUDIO_STREAM: NO_AUDIO_CHOSEN,
+            SPRM_SUBTITLE_STREAM: NO_SUBTITLE_CHOSEN,
+            SPRM_ANGLE: 1,
+            SPRM_TITLE: 1,
+            SPRM_VTS_TITLE: 1,
+            SPRM_PTT: 1,
+            SPRM_HIGHLIGHTED_BUTTON: SPRM_BUTTON_SCALE,
+            SPRM_VIDEO_CONFIG: 0x0C00,  # a 16:9 screen, with the picture as it is
+            SPRM_AUDIO_LANGUAGE: english,
+            SPRM_SUBTITLE_LANGUAGE: english,
+            SPRM_REGION: 1,
+        }.items():
+            fresh.system[register] = value
+        return fresh
+
+    def copy(self) -> Registers:
+        return Registers(general=list(self.general), system=list(self.system))
 
     def get(self, register: int) -> int:
         if register < GPRM_COUNT:

@@ -49,13 +49,13 @@ def newer_sentence(version: str, running: str) -> str:
 def too_old_sentence(version: str, floor: str) -> str:
     return (
         f"Goldwing {version} is out, but this build is older than {floor} and "
-        "cannot step to it. Download it fresh from the website."
+        "cannot update itself that far. Download the new Goldwing from wetheindies.com/player."
     )
 
 
 def rolled_back_sentence(version: str, seen: str) -> str:
     return (
-        f"The release feed names {version}, but this Player has already "
+        f"The release feed names {version}, but this Goldwing has already "
         f"seen {seen}."
     )
 

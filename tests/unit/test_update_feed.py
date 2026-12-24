@@ -62,6 +62,22 @@ def pubs(signer: Signer):
     return [key]
 
 
+#: Made for these tests and signed by nobody. Its key was thrown away.
+A_CERTIFICATE = """\
+-----BEGIN CERTIFICATE-----
+MIIBhjCCAS2gAwIBAgIUE2lbJK4D5DlIRHiEFEvmvReXai0wCgYIKoZIzj0EAwIw
+GDEWMBQGA1UEAwwNR29sZHdpbmcgdGVzdDAgFw0yNjEyMjMxMDU1NDNaGA8yMTI2
+MTEyOTEwNTU0M1owGDEWMBQGA1UEAwwNR29sZHdpbmcgdGVzdDBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABE+SkUDKVoNwxvl1++Y1nlS3fmYFkB8+qD8+dD/WBvFB
+PCvSsNihKYMeAXPr6oLDQ/jCMTyZNCLshm7fh7lBrtijUzBRMB0GA1UdDgQWBBQx
+eCnZXvb+XHZrkqz+duLKGEk20TAfBgNVHSMEGDAWgBQxeCnZXvb+XHZrkqz+duLK
+GEk20TAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIDKTspi9aCQ+
+r1949GfMumTigW6Jpi7Mh6v+cNDELuL8AiAhxTqdXuZV2g+WoY9X8m7mTAFKTTLY
+4sYhxpM3yPYZDA==
+-----END CERTIFICATE-----
+"""
+
+
 class TestMinisig:
     def test_a_signature_verifies_and_a_flipped_byte_does_not(self, signer: Signer, pubs) -> None:
         sig = signer.minisig(ARTIFACT)
@@ -121,7 +137,7 @@ class TestParseFeed:
             ({"channel": "beta"}, "different program"),
             ({"version": "1.2"}, "version"),
             ({"version": "1.2.0-beta"}, "version"),
-            ({"platforms": {}}, "nothing for Windows"),
+            ({"platforms": {}}, "nothing for this computer"),
         ],
     )
     def test_shape_rules_each_have_a_sentence(self, signer: Signer, pubs, over, words) -> None:
@@ -304,7 +320,7 @@ class TestTheRealFetcher:
                 body, self.body = getattr(self, "body", b"{}"), b""
                 return body
 
-        def urlopen(request, timeout):
+        def urlopen(request, timeout, **_trust):
             seen["headers"] = dict(request.header_items())
             return Response()
 
@@ -313,13 +329,63 @@ class TestTheRealFetcher:
         assert set(seen["headers"]) == {"User-agent"}
         assert seen["headers"]["User-agent"] == feed_mod.USER_AGENT
 
+    def test_a_mac_checks_the_server_against_its_own_certificates(self, monkeypatch) -> None:
+        # A Python with no list of its own could reach nothing, and said so
+        # as if the internet were down.
+        import ssl
+        from types import SimpleNamespace
+
+        nothing = SimpleNamespace(cafile=None)
+        monkeypatch.setattr(feed_mod.ssl, "get_default_verify_paths", lambda: nothing)
+        monkeypatch.setattr(feed_mod, "sys", SimpleNamespace(platform="win32"))
+        assert feed_mod._trust() == {}
+        if not __import__("os").path.exists(feed_mod.MAC_CERTIFICATES):
+            pytest.skip("the Mac's list of certificates is on a Mac")
+        monkeypatch.setattr(feed_mod, "sys", SimpleNamespace(platform="darwin"))
+        context = feed_mod._trust()["context"]
+        assert context.verify_mode is ssl.CERT_REQUIRED
+        assert context.check_hostname
+        assert context.cert_store_stats()["x509_ca"] > 50
+
+    def test_linux_looks_where_its_distributions_keep_certificates(self, monkeypatch, tmp_path) -> None:
+        import ssl
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(feed_mod, "sys", SimpleNamespace(platform="linux"))
+        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+            monkeypatch.delenv(name, raising=False)
+        # Not there, there and empty, there and no certificate: each is passed by.
+        empty, nonsense = tmp_path / "empty.pem", tmp_path / "nonsense.pem"
+        empty.write_bytes(b"")
+        nonsense.write_bytes(b"not a certificate")
+        monkeypatch.setattr(feed_mod, "LINUX_CERTIFICATES", (str(tmp_path / "gone"), str(empty), str(nonsense)))
+        # Python's own list then, and Python's own checking.
+        assert feed_mod._trust() == {}
+        good = tmp_path / "good.pem"
+        good.write_text(A_CERTIFICATE, encoding="ascii")
+        monkeypatch.setattr(feed_mod, "LINUX_CERTIFICATES", (str(empty), str(good)))
+        context = feed_mod._trust()["context"]
+        assert context.verify_mode is ssl.CERT_REQUIRED and context.check_hostname
+        assert context.cert_store_stats()["x509_ca"] == 1
+        # Somebody who has said where theirs are is listened to.
+        monkeypatch.setenv("SSL_CERT_FILE", str(good))
+        assert feed_mod._trust() == {}
+
+    @pytest.mark.skipif(__import__("sys").platform != "linux", reason="asks Linux itself")
+    def test_this_linux_keeps_them_in_one_of_those_places(self, monkeypatch) -> None:
+        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+            monkeypatch.delenv(name, raising=False)
+        if not any(__import__("os").path.exists(place) for place in feed_mod.LINUX_CERTIFICATES):
+            pytest.skip("this Linux has no certificates at all")
+        assert feed_mod._trust()["context"].cert_store_stats()["x509_ca"] > 50
+
     def test_a_missing_release_is_not_blamed_on_the_internet(self, monkeypatch) -> None:
         # GW-9 (15 Sep 2026): before the first release is published the feed
         # answers 404, and "check your internet" blamed the person.
         import urllib.error
         import urllib.request
 
-        def urlopen(request, timeout):
+        def urlopen(request, timeout, **_trust):
             raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
 
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)
@@ -334,7 +400,7 @@ class TestTheRealFetcher:
         import urllib.error
         import urllib.request
 
-        def urlopen(request, timeout):
+        def urlopen(request, timeout, **_trust):
             raise urllib.error.HTTPError(request.full_url, 503, "Unavailable", {}, None)
 
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)

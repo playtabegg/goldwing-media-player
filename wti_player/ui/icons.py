@@ -12,6 +12,8 @@ they sit at the same weight as Outfit at 300 beside them.
 
 from __future__ import annotations
 
+import sys
+
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
@@ -237,6 +239,10 @@ def device_pixel_ratio() -> float:
         return 1.0
     if screen is None:
         return 1.0
+    if sys.platform in ("darwin", "linux"):
+        # A MacBook beside an ordinary monitor has one screen of each kind, and
+        # the window can be on either. Drawn for the finer one, both are right.
+        return max(1.0, *(float(each.devicePixelRatio()) for each in QGuiApplication.screens()))
     return max(1.0, float(screen.devicePixelRatio()))
 
 

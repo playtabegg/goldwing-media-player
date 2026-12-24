@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..litter import spelled
 from .bitreader import BitReader, TruncatedError
 
 INDEX_MAGIC = b"INDX"
@@ -176,9 +177,63 @@ def parse_movie_objects(data: bytes) -> tuple[MovieObject, ...]:
     return tuple(objects)
 
 
+#: Where a movie object can send the disc, by the low four bits of a command's
+#: second byte. libbluray was given a disc with each number and asked.
+_TO_AN_OBJECT = (0, 2)  # go there, or call it and come back
+_TO_A_TITLE = (1, 3)
+_PLAY_A_LIST = (0, 1, 2)  # from its start, from one of its items, from a mark
+
+
+def _named(commands: tuple[bytes, ...], sub_group: int, options: tuple[int, ...]) -> set[int | None]:
+    """The numbers these commands name, and ``None`` for one looked up as the disc runs.
+
+    The first byte is the count of operands, the group and the sub group. The
+    top bit of the second says that the first operand is a number, and not the
+    register that holds it.
+    """
+    return {
+        int.from_bytes(c[4:8], "big") if c[1] & 0x80 else None
+        for c in commands
+        if not c[0] >> 3 & 3 and c[0] & 7 == sub_group and c[1] & 0x0F in options
+    }
+
+
+def playlists_of(index: Index, objects: tuple[MovieObject, ...]) -> tuple[int | None, ...]:
+    """Which playlist each title of the index plays, by the number in its file's name.
+
+    ``None`` for a title that plays more than one, that works out which as it
+    goes, or that is a Java program. One that only sends the disc on to another
+    title or object is followed there.
+    """
+
+    def played_by(entry: IndexEntry) -> int | None:
+        seen: set[int] = set()
+        while entry.object_type == OBJECT_TYPE_HDMV:
+            number = entry.id_ref
+            if number in seen or number >= len(objects):
+                return None
+            seen.add(number)
+            commands = objects[number].commands
+            if plays := _named(commands, 2, _PLAY_A_LIST):
+                return plays.pop() if len(plays) == 1 else None
+            onward = [(False, n) for n in _named(commands, 1, _TO_AN_OBJECT)]
+            onward += [(True, n) for n in _named(commands, 1, _TO_A_TITLE)]
+            if len(onward) != 1 or (target := onward[0][1]) is None:
+                return None
+            if not onward[0][0]:
+                entry = IndexEntry(object_type=OBJECT_TYPE_HDMV, playback_type=0, id_ref=target)
+            elif 1 <= target <= len(index.titles):
+                entry = index.titles[target - 1]
+            else:
+                return None  # title 0 is the menu
+        return None
+
+    return tuple(played_by(title) for title in index.titles)
+
+
 def read_index(bdmv_dir: Path) -> Index:
     """Read ``index.bdmv`` from a ``BDMV`` directory, falling back to BACKUP."""
-    for candidate in (bdmv_dir / "index.bdmv", bdmv_dir / "BACKUP" / "index.bdmv"):
+    for candidate in (spelled(bdmv_dir, "index.bdmv"), spelled(bdmv_dir, "BACKUP", "index.bdmv")):
         if candidate.is_file():
             try:
                 return parse_index(candidate.read_bytes())
@@ -188,7 +243,7 @@ def read_index(bdmv_dir: Path) -> Index:
 
 
 def read_movie_objects(bdmv_dir: Path) -> tuple[MovieObject, ...]:
-    for candidate in (bdmv_dir / "MovieObject.bdmv", bdmv_dir / "BACKUP" / "MovieObject.bdmv"):
+    for candidate in (spelled(bdmv_dir, "MovieObject.bdmv"), spelled(bdmv_dir, "BACKUP", "MovieObject.bdmv")):
         if candidate.is_file():
             try:
                 return parse_movie_objects(candidate.read_bytes())

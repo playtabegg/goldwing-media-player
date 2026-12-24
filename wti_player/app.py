@@ -11,17 +11,25 @@ import argparse
 import os
 import sys
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
-from . import strings
+from . import repairs, strings
 from .engine.libvlc_loader import LibVlcNotFound, RuntimeRefused
+from .engine.log_limit import keep_small
 from .version import APP_NAME, VERSION
 
 
 def log_path() -> Path:
     """Where the engine writes its diagnostics. Local, and never sent anywhere."""
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return Path(base) / "WeTheIndies" / "Player" / "player.log"
+    base = os.environ.get("LOCALAPPDATA")
+    if not base and sys.platform == "darwin":
+        # Where a Mac keeps them, and where its Console program looks.
+        base = os.path.expanduser("~/Library/Logs")
+    if not base and sys.platform.startswith("linux"):
+        base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+        return Path(base) / "We the Indies" / "Player" / "player.log"
+    return Path(base or os.path.expanduser("~")) / "WeTheIndies" / "Player" / "player.log"
 
 
 def start_logging(path: Path) -> bool:
@@ -52,6 +60,8 @@ def start_logging(path: Path) -> bool:
         # No real stderr to replace, which happens under some launchers.
         pass
     sys.stderr = handle
+    if repairs.ON:
+        keep_small(path)
     return True
 
 
@@ -76,9 +86,31 @@ def _install_excepthook(window: object | None = None) -> None:
     sys.excepthook = hook
 
 
+def _no_x11() -> int:
+    """Linux: say why there will be no window. In a window, where one can be had."""
+    from .ui import x11
+
+    print(x11.NO_X11, file=sys.stderr)
+    if x11.wayland_answers():
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+
+        _for_the_message = QApplication([*sys.argv[:1], "-platform", "wayland"])
+        QMessageBox.critical(None, APP_NAME, x11.NO_X11)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="wti-player", description=f"{APP_NAME} {VERSION}")
-    parser.add_argument("target", nargs="?", type=Path, help="a disc folder, image, or drive")
+    called = "wti-player"
+    if sys.platform.startswith("linux"):
+        from .ui.x11 import call_this_program
+
+        called = "Goldwing"
+        call_this_program(called)
+    parser = argparse.ArgumentParser(prog=called, description=f"{APP_NAME} {VERSION}")
+    path_of: Callable[[str], Path] = Path
+    if sys.platform.startswith("linux"):
+        from .ui.x11 import path_of
+    parser.add_argument("target", nargs="?", type=path_of, help="a disc folder, image, or drive")
     parser.add_argument(
         "--no-hardware-decoding",
         action="store_true",
@@ -100,16 +132,36 @@ def main(argv: list[str] | None = None) -> int:
         else:
             logging_to = None
 
+    for_qt = sys.argv[:1]
+    if sys.platform.startswith("linux"):
+        from .ui import x11
+
+        for_qt += x11.platform()
+        if "xcb" in for_qt and not x11.answers():
+            return _no_x11()
+        if "xcb" in for_qt:
+            for_qt += x11.theme()
+
     from PyQt6.QtWidgets import QApplication, QMessageBox
 
     from .engine.vlc_engine import EngineError, VlcEngine
     from .ui.main_window import MainWindow
     from .ui.theme import STYLESHEET, load_fonts, window_icon
 
-    application = QApplication(sys.argv[:1])
+    application = QApplication(for_qt)
     application.setApplicationName(APP_NAME)
     application.setApplicationVersion(VERSION)
-    application.setWindowIcon(window_icon())
+    if sys.platform.startswith("linux"):
+        application.setDesktopFileName(x11.DESKTOP_FILE)
+    opened = None
+    if sys.platform == "darwin":
+        from .ui.mac import OpenedFiles, be_dark
+
+        opened = OpenedFiles(application)
+        be_dark()
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        # An app on a Mac has its icon from its own bundle, in the Mac's shape.
+        application.setWindowIcon(window_icon())
     # The named mutex the installer looks for, so an upgrade never replaces
     # a running Player's files under it. A second Player is still allowed
     # to open: the mutex is a flag for Setup, not a lock on people.
@@ -147,8 +199,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.target is not None:
         window.open_path(args.target)
+    if opened is not None:
+        opened.give_to(window.open_path)
 
-    return application.exec()
+    code = application.exec()
+    if repairs.ON:
+        window.wait_for_check()
+    return code
 
 
 if __name__ == "__main__":

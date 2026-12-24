@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import strings
+from .litter import spelled
 from .optical import edition as disc_edition
 from .optical import meta as disc_meta
 
@@ -124,12 +126,22 @@ def read_entry(root: Path | str) -> ShelfEntry | None:
     )
 
 
+def _root_key(root: Path | str) -> str:
+    """What makes two roots the same folder.
+
+    ``normcase`` folds the case on Windows and does nothing on a Mac, whose
+    disks ignore case too unless somebody chose otherwise.
+    """
+    key = os.path.normcase(str(root)).rstrip("\\/")
+    return key.casefold() if sys.platform == "darwin" else key
+
+
 def scan(roots: Sequence[Path | str]) -> list[ShelfEntry]:
     """Every copy that is still there, films first, then albums, then games."""
     entries: list[ShelfEntry] = []
     seen: set[str] = set()
     for root in roots:
-        key = os.path.normcase(str(root)).rstrip("\\/")
+        key = _root_key(root)
         if key in seen:
             continue
         seen.add(key)
@@ -142,14 +154,14 @@ def scan(roots: Sequence[Path | str]) -> list[ShelfEntry]:
 
 def add_root(roots: Sequence[Path], root: Path, limit: int = MAX_SHELF) -> list[Path]:
     """The list with ``root`` in it once, newest last, at most ``limit`` long."""
-    key = os.path.normcase(str(root)).rstrip("\\/")
-    kept = [Path(p) for p in roots if os.path.normcase(str(p)).rstrip("\\/") != key]
+    key = _root_key(root)
+    kept = [Path(p) for p in roots if _root_key(p) != key]
     return [*kept, Path(root)][-limit:]
 
 
 def remove_root(roots: Sequence[Path], root: Path) -> list[Path]:
-    key = os.path.normcase(str(root)).rstrip("\\/")
-    return [Path(p) for p in roots if os.path.normcase(str(p)).rstrip("\\/") != key]
+    key = _root_key(root)
+    return [Path(p) for p in roots if _root_key(p) != key]
 
 
 class MenuMissing(Exception):
@@ -160,7 +172,7 @@ def menu_executable(root: Path | str) -> Path | None:
     """``<root>/menu/menu.exe`` when it is a real file inside the root."""
     try:
         base = Path(root).resolve()
-        candidate = (base / MENU_DIR / MENU_EXE).resolve()
+        candidate = spelled(base, MENU_DIR, MENU_EXE).resolve()
         if candidate.is_file() and base in candidate.parents:
             return candidate
     except OSError:

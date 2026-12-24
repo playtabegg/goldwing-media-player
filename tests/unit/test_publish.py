@@ -100,6 +100,7 @@ class TestTheHashAndTheEnv:
         sidecar, digest = publish.write_sha256(installer)
         assert sidecar.name == installer.name + ".sha256"
         assert sidecar.read_text(encoding="utf-8") == f"{digest}  {installer.name}\n"
+        assert b"\r" not in sidecar.read_bytes()
         assert digest == publish.sha256(installer)
         assert digest == digest.lower() and len(digest) == 64
 

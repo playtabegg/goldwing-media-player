@@ -1,0 +1,67 @@
+# Plugins that get built and are not packed, as folder/name, and why. VLC has no
+# switch for these.
+
+# -- the network, and other things a disc player does not open
+access/access_alsa
+access/access_mms
+access/dtv
+access/dvb
+access/ftp
+access/http
+access/https
+access/pulsesrc
+access/rtp
+access/satip
+access/sdp
+access/shm
+access/tcp
+access/udp
+access/vdr
+access/xcb_screen
+demux/adaptive
+misc/audioscrobbler
+misc/fingerprinter
+services_discovery/mediadirs
+services_discovery/podcast
+services_discovery/pulselist
+services_discovery/sap
+services_discovery/xcb_apps
+stream_filter/hds
+stream_filter/record
+
+# -- start other programs
+stream_filter/decomp
+misc/xdg_screensaver
+
+# -- VLC's own interfaces, and what it remembers and writes down
+control/dummy
+control/gestures
+control/hotkeys
+control/motion
+control/netsync
+control/oldrc
+keystore/file_keystore
+keystore/memory_keystore
+logger/console_logger
+logger/file_logger
+logger/syslog
+meta_engine/folder
+misc/export
+misc/logger
+misc/stats
+
+# -- not in the Windows program either
+audio_filter/dolby_surround_decoder
+audio_filter/headphone_channel_mixer
+audio_filter/mono
+codec/xwd
+demux/real
+spu/dynamicoverlay
+video_filter/rotate
+video_output/fb
+video_output/flaschen
+video_splitter/clone
+video_splitter/panoramix
+video_splitter/wall
+visualization/glspectrum
+visualization/visual

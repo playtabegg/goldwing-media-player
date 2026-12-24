@@ -7,7 +7,10 @@ publicly, so that a refactor cannot quietly take it out of the product.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
+
+import pytest
 
 from wti_player import strings
 from wti_player.version import VERSION, display_version, window_title
@@ -27,8 +30,8 @@ class TestTheLicensingLine:
     def test_the_about_box_credits_the_engine_and_its_licence(self) -> None:
         text = strings.about_text()
         assert "libVLC" in text
-        # The GPL, not the LGPL. The vendored libavcodec was built with
-        # --enable-gpl and says so in its own strings, and PyQt6 is GPLv3,
+        # The GPL, not the LGPL. PyQt6 is GPLv3, and VLC's plugins hold parts
+        # under the GPL (libmad, FAAD2 and others, see tools/mac_parts.py),
         # so the program as a whole is GPLv3 — and this box used to tell
         # people the opposite.
         assert "General Public License v3" in text
@@ -173,9 +176,27 @@ class TestHouseStyle:
             strings.engine_would_not_start(RuntimeError("no engine")),
             strings.cannot_open_file("a-file.txt"),
             strings.menu_command_unsupported("a reason"),
+            strings.menu_command_unsupported("That page of the menu could not be read."),
             strings.game_note(ours=True, image=False),
             strings.game_note(ours=False, image=True),
             strings.disc_summary("blu-ray", "A DISC", 2),
+            strings.mac_update_offer("1.1.0", "1.0.0"),
+            strings.windows_program("setup.exe"),
+            strings.linux_update_offer("1.1.0", "1.0.0"),
+            strings.runs_only_on_windows("setup.exe"),
+            strings.left_to_you("game.sh"),
+            strings.cannot_be_read("README"),
+        ]
+        rendered += [
+            strings.linux_game_note(ours=ours, kind=kind, instructions="START HERE.txt", image=image)
+            for ours in (True, False)
+            for kind in ("", "packed", "appimage", "folder")
+            for image in (True, False)
+        ]
+        rendered += [
+            strings.mac_game_note(ours=ours, kind=kind, instructions="START HERE.txt")
+            for ours in (True, False)
+            for kind in ("", "app", "image", "archive")
         ]
         for text in rendered:
             assert self.EM_DASH not in text, text[:70]
@@ -240,3 +261,59 @@ class TestFormatting:
         assert strings.file_size(512) == "512 bytes"
         assert strings.file_size(2048) == "2.0 KB"
         assert strings.file_size(5 * 1024 * 1024) == "5.0 MB"
+
+
+class TestTheMacsOwnWords:
+    """What a Mac cannot do is not offered there, in any sentence."""
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason="the Mac's sentences stand in on a Mac only")
+    def test_no_sentence_promises_a_windows_game(self) -> None:
+        for text in (strings.WELCOME_BODY, strings.UNPROTECTED_ONLY, strings.PROTECTED_DVD, strings.PROTECTED_BLU_RAY):
+            assert "every disc we make" not in text and "plays all of them" not in text
+        for text in (strings.PROTECTED_DVD, strings.PROTECTED_BLU_RAY):
+            assert strings.UNPROTECTED_ONLY in text
+        for text in (strings.DISC_GETS_UPDATES, strings.DISC_HAS_CLOUD_SAVES):
+            assert text.startswith("On Windows")
+        assert "Reinstall" not in strings.fresh_copy()
+
+    def test_a_packed_game_is_copied_and_any_other_opens(self) -> None:
+        assert strings.mac_game_button("archive") == strings.MAC_GAME_COPY
+        for kind in ("app", "image", ""):
+            assert strings.mac_game_button(kind) == strings.MAC_GAME_OPEN
+
+
+def test_the_discs_own_trouble_is_not_put_in_brackets() -> None:
+    said = strings.menu_command_unsupported("This disc's menu goes round in circles.")
+    assert said == "This disc's menu goes round in circles. The titles all play from the list."
+
+
+class TestTheWordsOnLinux:
+    """What Linux cannot do is not offered there, and nothing speaks of Windows as if it were here."""
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="the sentences for Linux stand in on Linux only")
+    def test_no_sentence_promises_a_windows_game(self) -> None:
+        for text in (strings.WELCOME_BODY, strings.UNPROTECTED_ONLY, strings.PROTECTED_DVD, strings.PROTECTED_BLU_RAY):
+            assert "every disc we make" not in text and "plays all of them" not in text
+        for text in (strings.PROTECTED_DVD, strings.PROTECTED_BLU_RAY):
+            assert strings.UNPROTECTED_ONLY in text
+        for text in (strings.DISC_GETS_UPDATES, strings.DISC_HAS_CLOUD_SAVES):
+            assert text.startswith("On Windows")
+        for text in (strings.GAME_OURS_IMAGE, strings.GAME_OTHER_IMAGE):
+            assert "needs Windows" not in text, "nobody has looked inside"
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="the sentences for Linux stand in on Linux only")
+    def test_nothing_is_about_another_system(self) -> None:
+        for text in (
+            strings.fresh_copy(), strings.cannot_open_file("a.txt"), strings.update_offer("1.2.0", "1.1.0"),
+            strings.engine_would_not_start(RuntimeError("no engine")), strings.about_text(), strings.EJECT_BY_HAND,
+            strings.IMAGE_NOTE_GAME, strings.IMAGE_NOTE_DATA,
+        ):
+            for word in ("Windows", "Mac", "Reinstall", "beside the program", "closes while"):
+                assert word not in text, text
+
+    def test_a_folder_is_shown_and_one_file_is_copied(self) -> None:
+        assert strings.linux_game_button("folder") == strings.LINUX_GAME_SHOW
+        for kind in ("packed", "appimage"):
+            assert strings.linux_game_button(kind) == strings.LINUX_GAME_COPY
+            assert "needs Windows" not in strings.linux_game_note(ours=True, kind=kind)
+        assert "needs Windows" in strings.linux_game_note(ours=True)

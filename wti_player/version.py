@@ -4,7 +4,7 @@ from __future__ import annotations
 
 #: Bumped by hand at release. The download page shows the same string, and
 #: pyproject.toml reads it from here, so there is one place it lives.
-VERSION = "1.0.3"
+VERSION = "1.1.0"
 
 #: Kept for source compatibility; release UI uses the stable version.
 EARLY_BUILD = False
@@ -21,6 +21,9 @@ except ImportError:  # pragma: no cover - a source checkout
 APP_NAME = "Goldwing Media Player"
 SHORT_NAME = "Goldwing"
 PUBLISHER = "We The Indies, LLC"
+#: The name as people read it. ``PUBLISHER`` is spelled the way the Windows
+#: certificate spells it, and the update check compares the two.
+COMPANY = "We the Indies, LLC"
 
 #: The named mutex a running Player holds. The installer's ``AppMutex``
 #: looks for it, so an upgrade over a running Player asks first instead of

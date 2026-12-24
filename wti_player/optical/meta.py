@@ -41,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..litter import spelled
+
 #: The filename, the same for every kind of disc that has one.
 META_NAME = ".wti_meta.json"
 
@@ -217,7 +219,7 @@ class DiscMeta:
 def find_document(root: Path) -> Path | None:
     """The disc's document, or ``None``. Never raises."""
     for relative in SEARCH_PATHS:
-        candidate = root / relative
+        candidate = spelled(root, *relative.split("/"))
         try:
             if candidate.is_file() and candidate.stat().st_size <= MAX_DOCUMENT_BYTES:
                 return candidate
@@ -311,7 +313,7 @@ def _art_file(folder: Path, name: str) -> Path | None:
         return None
     if Path(name).name != name:
         return None
-    candidate = folder / name
+    candidate = spelled(folder, name)
     try:
         if not candidate.is_file():
             return None

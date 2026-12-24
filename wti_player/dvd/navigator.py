@@ -18,9 +18,11 @@ worse than telling them the disc does something we do not follow.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..engine.base import NavAction
+from ..formats import dvd_run
 from ..formats import dvd_vm as vm
 from ..formats.dvd_nav import NO_BUTTON, Button, Highlight
 
@@ -30,6 +32,9 @@ PLAY_CHAPTER = "play-chapter"
 SHOW_MENU = "show-menu"
 RESUME = "resume"
 STOP = "stop"
+#: Another page of the menus, or whatever the commands there lead to. Finding
+#: out means reading the disc, so it is asked for and not known yet.
+FOLLOW = "follow"
 NOTHING = "nothing"
 UNSUPPORTED = "unsupported"
 
@@ -45,6 +50,8 @@ class Action:
     title_set: int = 0
     #: Why, when ``kind`` is ``unsupported`` — fit to show a person.
     reason: str = ""
+    #: What to follow, when ``kind`` is ``follow``.
+    link: vm.Instruction | None = None
 
     @property
     def is_nothing(self) -> bool:
@@ -59,6 +66,10 @@ class Navigator:
     registers: vm.Registers = field(default_factory=vm.Registers)
     #: Which title set the menu belongs to, for commands that omit it.
     title_set: int = 1
+    #: Says what a link or a jump comes to, when the disc's tables are at hand.
+    #: ``None`` when it leads to another page. Without one the navigator only
+    #: knows the page it has, and refuses what leads off it.
+    guide: Callable[[vm.Instruction], Action | None] | None = None
     _selected: int = 0
 
     def __post_init__(self) -> None:
@@ -67,14 +78,22 @@ class Navigator:
 
     # -- what is on screen -------------------------------------------------
 
-    def show(self, highlight: Highlight | None) -> Action:
-        """A new menu came up. Returns any action its default button forces."""
+    def show(self, highlight: Highlight | None, *, waits: bool = False) -> Action:
+        """A new menu came up. Returns any action its default button forces.
+
+        None does while a page ``waits`` for a choice. The disc says when such a
+        button is to be pressed, which is after the time to choose.
+        """
         self.highlight = highlight
         if highlight is None:
             self._selected = NO_BUTTON
             return Action()
 
         first = highlight.selected_button
+        if self.guide is not None and not self._is_selectable(first):
+            # The disc leaves it to what it wrote down: the button its own
+            # commands have just chosen, or the one that was lit before.
+            first = self._remembered
         if not self._is_selectable(first):
             first = next(
                 (button.number for button in highlight.buttons if button.is_real),
@@ -83,6 +102,8 @@ class Navigator:
         self._selected = first
         self._record_highlight()
 
+        if waits and sum(button.is_real for button in highlight.buttons) > 1:
+            return Action()
         if highlight.activated_button and self._is_selectable(highlight.activated_button):
             self._selected = highlight.activated_button
             return self.activate()
@@ -91,6 +112,16 @@ class Navigator:
     def clear(self) -> None:
         self.highlight = None
         self._selected = NO_BUTTON
+
+    @property
+    def _remembered(self) -> int:
+        """The button that SPRM 8 names."""
+        return self.registers.system[vm.SPRM_HIGHLIGHTED_BUTTON] // vm.SPRM_BUTTON_SCALE
+
+    def light_what_is_remembered(self) -> None:
+        """The disc's commands may have chosen another button."""
+        if self._is_selectable(self._remembered):
+            self._selected = self._remembered
 
     def _record_highlight(self) -> None:
         """SPRM 8 holds the lit button in its top six bits: number * 1024."""
@@ -175,6 +206,8 @@ class Navigator:
         if button is None:
             return Action()
         self._selected = button.number
+        if self.guide is not None:
+            self._record_highlight()
         return self.activate()
 
     # -- doing what a button says -----------------------------------------
@@ -187,8 +220,20 @@ class Navigator:
 
     def run(self, command: bytes) -> Action:
         """Execute one DVD command, as far as a player needs to care."""
+        if self.guide is not None:
+            return self._run_guided(command, self.guide)
         instruction = vm.decode(command)
         return self._act_on(instruction)
+
+    def _run_guided(
+        self, command: bytes, guide: Callable[[vm.Instruction], Action | None]
+    ) -> Action:
+        link = dvd_run.step(command, self.registers).go
+        done = Action() if link is None else guide(link)
+        if done is None:
+            return Action(kind=FOLLOW, link=link)
+        self.light_what_is_remembered()
+        return done
 
     def _act_on(self, instruction: vm.Instruction) -> Action:
         op = instruction.op

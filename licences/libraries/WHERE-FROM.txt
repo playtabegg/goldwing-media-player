@@ -1,0 +1,93 @@
+Each text here is the owner's own, copied as is from the address beside its name.
+
+Adobe-Glyph-List.txt   https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/gui/text/LICENSE.AGLFN.txt
+Apple-samples.txt      https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/plugins/platforms/cocoa/LICENSE.COCOA.txt
+brg_endian.txt         https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/sha3/BRG_ENDIAN_LICENSE
+dav1d.txt              https://code.videolan.org/videolan/dav1d/-/raw/1.5.4/COPYING
+double-conversion.txt  https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/double-conversion/LICENSE
+Easing-equations.txt   https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/easing/LICENSE
+FFmpeg-notices.txt     the head of each source file it names
+FFmpeg.txt             https://raw.githubusercontent.com/FFmpeg/FFmpeg/n8.1.2/LICENSE.md
+FLAC.txt               https://raw.githubusercontent.com/xiph/flac/1.4.2/COPYING.Xiph
+forkfd.txt             https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/forkfd/LICENSE
+freedesktop-MIME.txt   the head of https://raw.githubusercontent.com/qt/qtbase/v6.4.3/src/corelib/mimetypes/mime/packages/freedesktop.org.xml
+FreeType-BDF.txt       https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/freetype/BDF-LICENSE.txt
+FreeType-PCF.txt       https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/freetype/PCF-LICENSE.txt
+FreeType.txt           https://raw.githubusercontent.com/freetype/freetype/VER-2-14-3/docs/FTL.TXT
+HACL.txt               the head of each source file it names
+HarfBuzz.txt           https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/harfbuzz-ng/COPYING
+Imlib2.txt             https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/gui/painting/LICENSE.QIMAGETRANSFORM.txt
+libass.txt             https://raw.githubusercontent.com/libass/libass/0.17.5/COPYING
+libgsm.txt             https://sources.debian.org/data/main/libg/libgsm/1.0.22-1/COPYRIGHT
+libjpeg-turbo-2.1.txt  https://raw.githubusercontent.com/qt/qtbase/v6.4.3/src/3rdparty/libjpeg/LICENSE
+libjpeg-turbo.txt      https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/libjpeg/LICENSE
+libjpeg.txt            https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/libjpeg/ijg-license.txt
+                       and LEGAL ISSUES in README of https://ijg.org/files/jpegsrc.v10.tar.gz
+libkate.txt            https://gitlab.xiph.org/xiph/kate/-/raw/master/COPYING
+libogg.txt             https://raw.githubusercontent.com/xiph/ogg/v1.3.6/COPYING
+libpng.txt             https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/libpng/LICENSE
+libsamplerate.txt      https://raw.githubusercontent.com/libsndfile/libsamplerate/0.1.9/COPYING
+libtiff.txt            https://raw.githubusercontent.com/qt/qtimageformats/v6.12.1/src/3rdparty/libtiff/COPYRIGHT
+libvorbis.txt          https://raw.githubusercontent.com/xiph/vorbis/v1.3.7/COPYING
+libwebp.txt            https://raw.githubusercontent.com/qt/qtimageformats/v6.12.1/src/3rdparty/libwebp/COPYING
+libxml2-notices.txt    the head of each source file it names
+libxml2.txt            https://raw.githubusercontent.com/GNOME/libxml2/v2.15.3/Copyright
+MD4C.txt               https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/md4c/LICENSE.md
+memrchr.txt            the head of each source file it names
+mpv-ta.txt             the head of each source file it names
+OpenJPEG.txt           https://raw.githubusercontent.com/uclouvain/openjpeg/v2.5.4/LICENSE
+Opus-header.txt        the head of each source file it names
+Opus.txt               https://raw.githubusercontent.com/xiph/opus/v1.6.1/COPYING
+PCRE2.txt              https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/pcre2/LICENCE.md
+Python-libraries.txt   https://raw.githubusercontent.com/python/cpython/v3.12.10/Doc/license.rst
+RFC-6234.txt           https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/rfc6234/LICENSE
+SLJIT.txt              https://raw.githubusercontent.com/qt/qtbase/v6.4.3/src/3rdparty/pcre2/LICENCE-SLJIT
+Speex.txt              https://raw.githubusercontent.com/xiph/speex/Speex-1.2.1/COPYING
+sRGB-profile.txt       https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/icc/LICENSE.txt
+Theora.txt             https://raw.githubusercontent.com/xiph/theora/v1.1.1/COPYING
+TinyCBOR.txt           https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/3rdparty/tinycbor/LICENSE
+Unicode-before-3.txt   https://raw.githubusercontent.com/qt/qtbase/v6.4.3/src/corelib/text/UNICODE_LICENSE.txt
+Unicode.txt            https://raw.githubusercontent.com/qt/qtbase/v6.12.1/LICENSES/Unicode-3.0.txt
+WebGradients.txt       https://raw.githubusercontent.com/qt/qtbase/v6.12.1/util/gradientgen/LICENSE.WEBGRADIENTS.txt
+utfcpp.txt             https://raw.githubusercontent.com/nemtrif/utfcpp/v3.2.5/LICENSE
+X-Consortium.txt       https://raw.githubusercontent.com/qt/qtbase/v6.12.1/src/gui/painting/LICENSE.XCONSORTIUM.txt
+zlib.txt               https://raw.githubusercontent.com/madler/zlib/v1.3.2/LICENSE
+
+Only the Windows program holds what these are for:
+
+AMF.txt                    https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/AMF/v1.5.2/LICENSE.txt
+CppWinRT.txt               https://raw.githubusercontent.com/microsoft/cppwinrt/2.0.250303.1/LICENSE
+D3D12MemoryAllocator.txt   https://raw.githubusercontent.com/qt/qtbase/v6.11.2/src/3rdparty/D3D12MemoryAllocator/LICENSE.txt
+Fontconfig.txt             COPYING in https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.12.3.tar.gz
+GCC-exception.txt          https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-6.4.0/COPYING.RUNTIME
+json-parser.txt            the head of the source file it names
+Khronos.txt                https://raw.githubusercontent.com/qt/qtbase/v6.11.2/src/gui/opengl/LICENSE.KHRONOS.txt
+libgcrypt.txt              LICENSES in https://www.gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-1.12.2.tar.bz2
+libvpl.txt                 https://raw.githubusercontent.com/intel/libvpl/v2.13.0/LICENSE
+MinGW-w64-runtime.txt      https://raw.githubusercontent.com/mingw-w64/mingw-w64/v14.0.0/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt
+MiniEngine.txt             https://raw.githubusercontent.com/qt/qtbase/v6.11.2/src/gui/rhi/LICENSE.MiniEngine.txt
+Python-3.14-libraries.txt  https://raw.githubusercontent.com/python/cpython/v3.14.0/Doc/license.rst
+VLC-speech.txt             the head of the source file it names
+VulkanMemoryAllocator.txt  https://raw.githubusercontent.com/qt/qtbase/v6.11.2/src/3rdparty/VulkanMemoryAllocator/LICENSE.txt
+winpthreads.txt            https://raw.githubusercontent.com/mingw-w64/mingw-w64/v14.0.0/mingw-w64-libraries/winpthreads/COPYING
+Wintab.txt                 https://raw.githubusercontent.com/qt/qtbase/v6.11.2/LICENSES/LicenseRef-Lcs-Telegraphics.txt
+zlib-ng.txt                https://raw.githubusercontent.com/zlib-ng/zlib-ng/2.2.4/LICENSE.md
+
+Only the Linux program holds what these are for:
+
+AppImage-runtime.txt   https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE
+bzip2.txt              https://raw.githubusercontent.com/astral-sh/python-build-standalone/20261215/LICENSE.bzip2.txt
+ICU.txt                https://raw.githubusercontent.com/unicode-org/icu/release-73-2/icu4c/LICENSE
+libffi.txt             https://raw.githubusercontent.com/astral-sh/python-build-standalone/20261215/LICENSE.libffi.txt
+libuuid.txt            https://raw.githubusercontent.com/astral-sh/python-build-standalone/20261215/LICENSE.libuuid.txt
+libxcb.txt             the file copyright in Ubuntu's package libxcb-xkb1, 1.14-3ubuntu3
+libxkbcommon.txt       https://raw.githubusercontent.com/xkbcommon/libxkbcommon/xkbcommon-1.4.0/LICENSE
+mimalloc.txt           https://raw.githubusercontent.com/microsoft/mimalloc/v2.1.7/LICENSE
+musl.txt               COPYRIGHT in https://musl.libc.org/releases/musl-1.2.5.tar.gz
+squashfuse.txt         https://raw.githubusercontent.com/vasi/squashfuse/0.5.2/LICENSE
+Wayland-protocols.txt  https://raw.githubusercontent.com/qt/qtwayland/v6.9.2/src/3rdparty/protocol/MIT_LICENSE.txt
+                       and text-input/v2/HPND_LICENSE.txt beside it, with the copyright lines of each
+                       qt_attribution.json there
+xcb-util.txt           the file copyright in Ubuntu's six packages, put together
+xcb-xinput.txt         https://raw.githubusercontent.com/qt/qtbase/v6.9.2/src/3rdparty/xcb/LICENSE
+Zstandard.txt          https://raw.githubusercontent.com/facebook/zstd/v1.5.6/LICENSE

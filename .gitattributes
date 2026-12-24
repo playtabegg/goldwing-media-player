@@ -1,0 +1,2 @@
+# Linux reads these. A Windows checkout must not change their line ends.
+tools/linux/** text eol=lf

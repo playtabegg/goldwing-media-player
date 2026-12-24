@@ -187,8 +187,8 @@ class TestAMenuThatForcesAMenu:
 
         real = menu_reader.read
 
-        def forcing(root, *, title_set=1, kind=""):
-            found = real(root, title_set=title_set, kind=kind)
+        def forcing(root, **asked):
+            found = real(root, **asked)
             if found is None:
                 return None
             return menu_reader.DiscMenu(

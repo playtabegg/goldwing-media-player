@@ -1,0 +1,49 @@
+Changed for Goldwing Media Player on 23 December 2026. For VLC 3.0.24.
+
+The engine uses its own plugins and no others. VLC also takes plugins from
+every folder named in VLC_PLUGIN_PATH, so a setting left behind by a VLC on the
+same computer would bring in its DVD plugins, and the Blu-ray plugin that looks
+for libaacs.
+
+--- a/src/modules/bank.c
++++ b/src/modules/bank.c
+@@ -509,8 +509,7 @@
+ /**
+  * Enumerates all dynamic plug-ins that can be found.
+  *
+- * This function will recursively browse the default plug-ins directory and any
+- * directory listed in the VLC_PLUGIN_PATH environment variable.
++ * This function will recursively browse the default plug-ins directory.
+  * For performance reasons, a cache is normally used so that plug-in shared
+  * objects do not need to loaded and linked into the process.
+  */
+@@ -547,21 +546,14 @@
+     free (vlcpath);
+ #endif /* VLC_WINSTORE_APP */
+ 
+-    /* If the user provided a plugin path, we add it to the list */
+-    paths = getenv( "VLC_PLUGIN_PATH" );
+-    if( paths == NULL )
+-        return;
+-
+-    paths = strdup( paths ); /* don't harm the environment ! :) */
+-    if( unlikely(paths == NULL) )
+-        return;
+-
+-    for( char *buf, *path = strtok_r( paths, PATH_SEP, &buf );
+-         path != NULL;
+-         path = strtok_r( NULL, PATH_SEP, &buf ) )
+-        AllocatePluginPath (p_this, path, mode);
+-
+-    free( paths );
++    /*
++     * CHANGED for Goldwing Media Player on 23 December 2026.
++     *
++     * The original goes on to every folder named in VLC_PLUGIN_PATH. One left
++     * there by another program would bring that program's plugins in, and with
++     * them the ones that open locked discs. This copy uses its own and no
++     * others.
++     */
+ }
+ 
+ /**

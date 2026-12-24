@@ -57,15 +57,31 @@ NONE_REF = 0xFFFF
 #   op_cnt(3) grp(2) sub_grp(3) | imm_op1(1) imm_op2(1) _(2) branch_opt(4)
 #   _(4) cmp_opt(4)             | _(3) set_opt(5)
 #
-# which is exactly how libbluray reads it, and how tsMuxeR writes it — the
-# commands in a tsMuxeR MovieObject.bdmv decode correctly under this layout,
-# which is the check that made these safe to write by hand.
+# which is exactly how libbluray reads it, and how tsMuxeR writes it.
+#
+# branch_opt says which jump and which play, and both lists count from zero:
+#
+#   jump   0 JUMP_OBJECT   1 JUMP_TITLE   2 CALL_OBJECT   3 CALL_TITLE
+#   play   0 PLAY_PL       1 PLAY_PL_PI   2 PLAY_PL_MK    3 TERMINATE_PL
+#
+# The names are libbluray 1.4.0's own, printed by its HDMV trace while it ran
+# these commands on 22 Dec 2026. Until then the four below were each one too
+# high: "jump to title 1" was CALL_OBJECT 1, so the film played and no player
+# was told which title it was, and "play from chapter 2" was TERMINATE_PL.
+# tsMuxeR's own MovieObject.bdmv has 1 for a title, 0 for a playlist and 2 for
+# a playlist at a mark, and test_hdmv_commands.py holds these to that file.
 # --------------------------------------------------------------------------
 
 GRP_BRANCH = 0
 SUB_GOTO = 0
 SUB_JUMP = 1
 SUB_PLAY = 2
+GRP_SET = 2
+SUB_SET = 0
+SET_MOVE = 1
+
+#: ``cmd_jump_title`` with this goes to the disc's Top Menu.
+TOP_MENU = 0
 
 
 def _command(
@@ -94,22 +110,62 @@ def cmd_nop() -> bytes:
 
 def cmd_jump_object(object_id: int) -> bytes:
     """Jump to a movie object. The classic end-of-program command."""
-    return _command(1, GRP_BRANCH, SUB_JUMP, branch_opt=1, imm1=True, dst=object_id)
+    return _command(1, GRP_BRANCH, SUB_JUMP, branch_opt=0, imm1=True, dst=object_id)
 
 
 def cmd_jump_title(title: int) -> bytes:
     """Jump to a title, numbered as the index numbers them (1-based)."""
-    return _command(1, GRP_BRANCH, SUB_JUMP, branch_opt=2, imm1=True, dst=title)
+    return _command(1, GRP_BRANCH, SUB_JUMP, branch_opt=1, imm1=True, dst=title)
 
 
 def cmd_play_playlist(playlist: int) -> bytes:
-    return _command(1, GRP_BRANCH, SUB_PLAY, branch_opt=1, imm1=True, dst=playlist)
+    return _command(1, GRP_BRANCH, SUB_PLAY, branch_opt=0, imm1=True, dst=playlist)
 
 
 def cmd_play_playlist_at_mark(playlist: int, mark: int) -> bytes:
-    """Play a playlist starting at one of its marks — i.e. jump to a chapter."""
+    """Play a playlist starting at one of its marks, counted from 0.
+
+    For a movie object. A menu button that names another playlist is refused:
+    libbluray says "playlist change not allowed in interactive composition" and
+    the menu stays up. A button uses ``button_play_title_at_mark``.
+    """
     return _command(
-        2, GRP_BRANCH, SUB_PLAY, branch_opt=3, imm1=True, imm2=True, dst=playlist, src=mark
+        2, GRP_BRANCH, SUB_PLAY, branch_opt=2, imm1=True, imm2=True, dst=playlist, src=mark
+    )
+
+
+def cmd_set_register(register: int, value: int) -> bytes:
+    return _command(2, GRP_SET, SUB_SET, set_opt=SET_MOVE, imm2=True, dst=register, src=value)
+
+
+def cmd_copy_register(register: int, source: int) -> bytes:
+    return _command(2, GRP_SET, SUB_SET, set_opt=SET_MOVE, dst=register, src=source)
+
+
+#: The mark a button asked for, and where the feature keeps it while it starts.
+REG_ASKED_MARK = 0
+REG_MARK = 1
+
+
+def button_play_title_at_mark(title: int, mark: int) -> tuple[bytes, ...]:
+    """What a "chapter" button does: leave the mark in a register, go to the title.
+
+    The title's movie object must be ``object_play_from_asked_mark``.
+    """
+    return (cmd_set_register(REG_ASKED_MARK, mark), cmd_jump_title(title))
+
+
+def object_play_from_asked_mark(playlist: int) -> tuple[bytes, ...]:
+    """A feature's movie object: play from the mark a button left, then the menu.
+
+    The request is cleared as it is read, so the next start of the title is
+    from the beginning. This is the way tsMuxeR's own movie objects do it.
+    """
+    return (
+        cmd_copy_register(REG_MARK, REG_ASKED_MARK),
+        cmd_set_register(REG_ASKED_MARK, 0),
+        _command(2, GRP_BRANCH, SUB_PLAY, branch_opt=2, imm1=True, dst=playlist, src=REG_MARK),
+        cmd_jump_title(TOP_MENU),
     )
 
 

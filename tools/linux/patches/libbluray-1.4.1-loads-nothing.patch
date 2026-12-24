@@ -1,0 +1,2428 @@
+Changed for Goldwing Media Player on 23 December 2026. For libbluray 1.4.1.
+
+libbluray opens no locks itself. It asks the system for libraries that do:
+libaacs and libbdplus, or libmmbd, or whatever LIBAACS_PATH and LIBBDPLUS_PATH
+name. It has no switch for that. With this change it asks for nothing:
+
+- dl_posix.c, the one place where it loads a library, loads none.
+- aacs.c and bdplus.c look for nothing and hold none of the names.
+- dec.c stops once it knows that a disc is locked. That it still knows, and
+  VLC tells the person.
+- bdj.c says that there is no Java. Java was loaded the same way, and only discs
+  whose menus are Java programs use it. disc.c had one more thing to tell it.
+
+--- a/src/file/dl_posix.c
++++ b/src/file/dl_posix.c
+@@ -18,142 +18,45 @@
+  * <http://www.gnu.org/licenses/>.
+  */
+ 
++/*
++ * CHANGED for Goldwing Media Player on 23 December 2026.
++ *
++ * Every library libbluray ever loads, it loads here: the ones that open AACS
++ * and BD+, and Java. In this copy nothing is loaded, whatever is asked for and
++ * wherever it lies, and there is no call to the system's loader left.
++ */
++
+ #if HAVE_CONFIG_H
+ #include "config.h"
+ #endif
+ 
+-#ifdef HAVE_DLADDR
+-#  define _GNU_SOURCE  /* dladdr */
+-#endif
+-
+ #include "dl.h"
+-#include "util/macro.h"
+ #include "util/logging.h"
+-#include "util/strutl.h"
+-
+-#ifdef __APPLE__
+-// Required to make dladdr available
+-#    define _DARWIN_C_SOURCE
+-#endif
+-
+-#if defined(HAVE_DLFCN_H)
+-#   include <dlfcn.h>
+-#elif defined(HAVE_SYS_DL_H)
+-#   include <sys/dl.h>
+-#endif
+-
+-#include <string.h>
+-
+-static void *_dl_dlopen(const char *path)
+-{
+-    void *result;
+ 
+-    result = dlopen(path, RTLD_LAZY);
+-
+-    if (!result) {
+-        BD_DEBUG(DBG_FILE, "can't open library '%s': %s\n", path, dlerror());
+-    } else {
+-        BD_DEBUG(DBG_FILE, "opened library '%s'\n", path);
+-    }
+-
+-    return result;
+-}
++#include <stddef.h>
+ 
+ void *dl_dlopen(const char *path, const char *version)
+ {
+-    char *name;
+-    void *dll;
+-    int i;
+-
+-#if defined(__APPLE__)
+-    static const char ext[] = ".dylib";
+-    /*
+-      Search for the library in several locations:
+-       ""               - default search path (including DYLD_LIBRARY_PATH)
+-       @loader_path     - location of current library/binary (ex. libbluray.dylib)
+-       @executable_path - location of running binary (ex. /Applications/Some.app/Contents/MacOS)
+-       @rpath           - search rpaths of running binary (man install_name_path)
+-       /usr/local/lib/  - explicitly added path, as runtime hardened programs ignore DYLD_FALLBACK_PATH now
+-    */
+-    static const char *search_paths[] = {"", "@loader_path/lib/", "@loader_path/", "@executable_path/",
+-                                         "@executable_path/lib/", "@executable_path/../lib/",
+-                                         "@executable_path/../Resources/", "@rpath/", "/usr/local/lib/", NULL};
+-    version = NULL;
+-#else
+-    static const char ext[] = ".so";
+-    static const char *search_paths[] = {"", NULL};
+-#endif
+-
+-    for (i = 0 ; search_paths[i] ; ++i) {
+-#ifdef __OpenBSD__
+-        name = str_printf("%s%s%s", search_paths[i], path, ext);
+-#else
+-        if (version) {
+-            name = str_printf("%s%s%s.%s", search_paths[i], path, ext, version);
+-        } else {
+-            name = str_printf("%s%s%s", search_paths[i], path, ext);
+-        }
+-#endif
+-
+-        if (!name) {
+-            BD_DEBUG(DBG_FILE | DBG_CRIT, "out of memory\n");
+-            continue;
+-        }
+-
+-        dll = _dl_dlopen (name);
+-        X_FREE(name);
+-        if (dll) {
+-            return dll;
+-        }
+-    }
+-
++    (void)path;
++    (void)version;
++    BD_DEBUG(DBG_FILE, "This copy of libbluray loads no other library.\n");
+     return NULL;
+ }
+ 
+ void *dl_dlsym(void *handle, const char *symbol)
+ {
+-    void *result = dlsym(handle, symbol);
+-
+-    if (!result) {
+-        BD_DEBUG(DBG_FILE, "dlsym(%p, '%s') failed: %s\n", handle, symbol, dlerror());
+-    }
+-
+-    return result;
++    (void)handle;
++    (void)symbol;
++    return NULL;
+ }
+ 
+ int dl_dlclose(void *handle)
+ {
+-    return dlclose(handle);
++    (void)handle;
++    return 0;
+ }
+ 
+-#define PATH_SEPARATOR '/'
+ const char *dl_get_path(void)
+ {
+-    static char *lib_path    = NULL;
+-    static int   initialized = 0;
+-
+-    if (!initialized) {
+-        initialized = 1;
+-
+-#if defined(__APPLE__) || defined(HAVE_DLADDR)
+-        Dl_info dl_info;
+-        int ret = dladdr((void *)dl_get_path, &dl_info);
+-        if (ret != 0) {
+-            lib_path = strdup(dl_info.dli_fname);
+-
+-            /* cut library name from path */
+-            char *p = strrchr(lib_path, PATH_SEPARATOR);
+-            if (p) {
+-                *(p+1) = 0;
+-            }
+-            BD_DEBUG(DBG_FILE, "library file is %s\n", lib_path);
+-        } else {
+-            BD_DEBUG(DBG_FILE, "Can't determine libbluray.so install path\n");
+-        }
+-#else
+-        BD_DEBUG(DBG_FILE, "Can't determine libbluray.so install path\n");
+-#endif
+-    }
+-
+-    return lib_path;
++    return NULL;
+ }
+--- a/src/libbluray/bdj/bdj.c
++++ b/src/libbluray/bdj/bdj.c
+@@ -18,1197 +18,58 @@
+  * <http://www.gnu.org/licenses/>.
+  */
+ 
++/*
++ * CHANGED for Goldwing Media Player on 23 December 2026.
++ *
++ * The original starts Java from the system for discs whose menus are Java
++ * programs, and hands those programs the disc. This one says that there is no
++ * Java, whatever the computer has. A player then plays the disc's films.
++ */
++
+ #if HAVE_CONFIG_H
+ #include "config.h"
+ #endif
+ 
+ #include "bdj.h"
+ 
+-#include "native/register_native.h"
+-
+-#include "file/file.h"
+-#include "file/dirs.h"
+-#include "file/dl.h"
+-#include "util/strutl.h"
+ #include "util/macro.h"
+-#include "util/logging.h"
+-
+-
+-#include <jni.h>
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
+-
+-#ifdef __APPLE__
+-#include <sys/types.h>
+-#include <sys/wait.h>
+-#include <limits.h>
+-#include <unistd.h>
+-#endif
+-
+-#ifdef _WIN32
+-#include <windows.h>
+-#include <winreg.h>
+-#endif
+-
+-#ifdef HAVE_BDJ_J2ME
+-#define BDJ_JARFILE "libbluray-j2me-" VERSION ".jar"
+-#else
+-#define BDJ_JARFILE "libbluray-j2se-" VERSION ".jar"
+-#endif
+-
+-struct bdjava_s {
+-#if defined(__APPLE__) && !defined(HAVE_BDJ_J2ME)
+-    void   *h_libjli;
+-#endif
+-    void   *h_libjvm;
+-    JavaVM *jvm;
+-};
+-
+-typedef jint (JNICALL * fptr_JNI_CreateJavaVM) (JavaVM **pvm, void **penv,void *args);
+-typedef jint (JNICALL * fptr_JNI_GetCreatedJavaVMs) (JavaVM **vmBuf, jsize bufLen, jsize *nVMs);
+-
+-
+-#if defined(_WIN32) && !defined(HAVE_BDJ_J2ME)
+-static void *_load_dll(const wchar_t *lib_path, const wchar_t *dll_search_path)
+-{
+-    void *result;
+-
+-    typedef PVOID(WINAPI *AddDllDirectoryF)  (PCWSTR);
+-    typedef BOOL(WINAPI *RemoveDllDirectoryF)(PVOID);
+-    AddDllDirectoryF pAddDllDirectory;
+-    RemoveDllDirectoryF pRemoveDllDirectory;
+-    pAddDllDirectory = (AddDllDirectoryF)GetProcAddress(GetModuleHandle(TEXT("kernel32.dll")), "AddDllDirectory");
+-    pRemoveDllDirectory = (RemoveDllDirectoryF)GetProcAddress(GetModuleHandle(TEXT("kernel32.dll")), "RemoveDllDirectory");
+-
+-    if (pAddDllDirectory && pRemoveDllDirectory) {
+-
+-        result = LoadLibraryExW(lib_path, NULL,
+-                               LOAD_LIBRARY_SEARCH_SYSTEM32);
+-
+-        if (!result) {
+-            PVOID cookie = pAddDllDirectory(dll_search_path);
+-            result = LoadLibraryExW(lib_path, NULL,
+-                                    LOAD_LIBRARY_SEARCH_SYSTEM32 |
+-                                    LOAD_LIBRARY_SEARCH_USER_DIRS);
+-            pRemoveDllDirectory(cookie);
+-        }
+-    } else {
+-        result = LoadLibraryW(lib_path);
+-        if (!result) {
+-            SetDllDirectoryW(dll_search_path);
+-            result = LoadLibraryW(lib_path);
+-            SetDllDirectoryW(L"");
+-        }
+-    }
+-
+-    return result;
+-}
+-#endif
+-
+-#if defined(_WIN32) && !defined(HAVE_BDJ_J2ME)
+-static void *_load_jvm_win32(const char **p_java_home)
+-{
+-    static char java_home[256] = "";
+-
+-    wchar_t buf_loc[4096] = L"SOFTWARE\\JavaSoft\\Java Runtime Environment\\";
+-    wchar_t buf_vers[128];
+-    wchar_t java_path[4096] = L"";
+-    char strbuf[256];
+-
+-    LONG r;
+-    DWORD lType;
+-    DWORD dSize = sizeof(buf_vers);
+-    HKEY hkey;
+-
+-    r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, buf_loc, 0, KEY_READ, &hkey);
+-# ifndef NO_JAVA9_SUPPORT
+-    if (r != ERROR_SUCCESS) {
+-        /* Try Java 9 */
+-        wcscpy(buf_loc, L"SOFTWARE\\JavaSoft\\JRE\\");
+-        r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, buf_loc, 0, KEY_READ, &hkey);
+-    }
+-    if (r != ERROR_SUCCESS) {
+-        wcscpy(buf_loc, L"SOFTWARE\\JavaSoft\\JDK\\");
+-        r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, buf_loc, 0, KEY_READ, &hkey);
+-    }
+-# endif
+-    if (r != ERROR_SUCCESS) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Error opening registry key SOFTWARE\\JavaSoft\\Java Runtime Environment\\\n");
+-        return NULL;
+-    }
+-
+-    r = RegQueryValueExW(hkey, L"CurrentVersion", NULL, &lType, (LPBYTE)buf_vers, &dSize);
+-    RegCloseKey(hkey);
+-    if (r != ERROR_SUCCESS) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "CurrentVersion registry value not found\n");
+-        return NULL;
+-    }
+-
+-    if (debug_mask & DBG_BDJ) {
+-        if (!WideCharToMultiByte(CP_UTF8, 0, buf_vers, -1, strbuf, sizeof(strbuf), NULL, NULL)) {
+-            strbuf[0] = 0;
+-        }
+-        BD_DEBUG(DBG_BDJ, "JRE version: %s\n", strbuf);
+-    }
+-    wcscat(buf_loc, buf_vers);
+-
+-    dSize = sizeof(buf_loc);
+-    r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, buf_loc, 0, KEY_READ, &hkey);
+-    if (r != ERROR_SUCCESS) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Error opening JRE version-specific registry key\n");
+-        return NULL;
+-    }
+-
+-    r = RegQueryValueExW(hkey, L"JavaHome", NULL, &lType, (LPBYTE)buf_loc, &dSize);
+-
+-    if (r == ERROR_SUCCESS) {
+-        /* do not fail even if not found */
+-        if (WideCharToMultiByte(CP_UTF8, 0, buf_loc, -1, java_home, sizeof(java_home), NULL, NULL)) {
+-            *p_java_home = java_home;
+-        }
+-        BD_DEBUG(DBG_BDJ, "JavaHome: %s\n", java_home);
+-
+-        wcscat(java_path, buf_loc);
+-        wcscat(java_path, L"\\bin");
+-    }
+-
+-    dSize = sizeof(buf_loc);
+-    r = RegQueryValueExW(hkey, L"RuntimeLib", NULL, &lType, (LPBYTE)buf_loc, &dSize);
+-    RegCloseKey(hkey);
+-
+-    if (r != ERROR_SUCCESS) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "RuntimeLib registry value not found\n");
+-        return NULL;
+-    }
+-
+-
+-    void *result = _load_dll(buf_loc, java_path);
+-
+-    if (!WideCharToMultiByte(CP_UTF8, 0, buf_loc, -1, strbuf, sizeof(strbuf), NULL, NULL)) {
+-        strbuf[0] = 0;
+-    }
+-    if (!result) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "can't open library '%s'\n", strbuf);
+-    } else {
+-        BD_DEBUG(DBG_BDJ, "Using JRE library %s\n", strbuf);
+-    }
+-
+-    return result;
+-}
+-#endif
+-
+-#ifdef _WIN32
+-static inline char *_utf8_to_cp(const char *utf8)
+-{
+-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+-    if (wlen <= 0) {
+-        return NULL;
+-    }
+-
+-    wchar_t *wide = (wchar_t *)malloc(wlen * sizeof(wchar_t));
+-    if (!wide) {
+-        return NULL;
+-    }
+-    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wlen)) {
+-        X_FREE(wide);
+-        return NULL;
+-    }
+-
+-    size_t len = WideCharToMultiByte(CP_ACP, 0, wide, -1, NULL, 0, NULL, NULL);
+-    if (len <= 0) {
+-        X_FREE(wide);
+-        return NULL;
+-    }
+-
+-    char *out = (char *)malloc(len);
+-    if (out != NULL) {
+-        if (!WideCharToMultiByte(CP_ACP, 0, wide, -1, out, len, NULL, NULL)) {
+-            X_FREE(out);
+-        }
+-    }
+-    X_FREE(wide);
+-    return out;
+-}
+-#endif
+-
+-#ifdef __APPLE__
+-// The current official JRE is installed by Oracle's Java Applet internet plugin:
+-#define MACOS_JRE_HOME "/Library/Internet Plug-Ins/JavaAppletPlugin.plugin/Contents/Home"
+-static const char *jre_plugin_path = MACOS_JRE_HOME;
+-#endif
+-
+-#if defined(__APPLE__) && !defined(HAVE_BDJ_J2ME)
+-
+-#define MACOS_JAVA_HOME "/usr/libexec/java_home"
+-static char *_java_home_macos()
+-{
+-    static char result[PATH_MAX] = "";
+-
+-    if (result[0])
+-        return result;
+-
+-    pid_t java_home_pid;
+-    int fd[2], exitcode;
+-
+-    if (pipe(fd)) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "unable to set up pipes\n");
+-        return NULL;
+-    }
+-
+-    switch (java_home_pid = vfork())
+-    {
+-        case -1:
+-            BD_DEBUG(DBG_BDJ | DBG_CRIT, "vfork failed\n");
+-            return NULL;
+-
+-        case 0:
+-            if (dup2(fd[1], STDOUT_FILENO) == -1) {
+-                _exit(-1);
+-            }
+-
+-            close(fd[1]);
+-            close(fd[0]);
+-
+-            execl(MACOS_JAVA_HOME, MACOS_JAVA_HOME);
+-
+-            _exit(-1);
+-
+-        default:
+-            close(fd[1]);
+ 
+-            for (int len = 0; ;) {
+-                int n = read(fd[0], result + len, sizeof result - len);
+-                if (n <= 0)
+-                    break;
++#include <stddef.h>
+ 
+-                len += n;
+-                result[len-1] = '\0';
+-            }
+-
+-            waitpid(java_home_pid, &exitcode, 0);
+-    }
+-
+-    if (result[0] == '\0' || exitcode) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT,
+-                 "Unable to read path from " MACOS_JAVA_HOME "\n");
+-        result[0] = '\0';
+-        return NULL;
+-    }
+-
+-    BD_DEBUG(DBG_BDJ, "macos java home: '%s'\n", result );
+-    return result;
+-}
+-#undef MACOS_JAVA_HOME
+-
+-#endif
+-
+-static void *_jvm_dlopen(const char *java_home, const char *jvm_dir, const char *jvm_lib)
+-{
+-        char *path = str_printf("%s" DIR_SEP "%s" DIR_SEP "%s", java_home, jvm_dir, jvm_lib);
+-        if (!path) {
+-            BD_DEBUG(DBG_CRIT, "out of memory\n");
+-            return NULL;
+-        }
+-        BD_DEBUG(DBG_BDJ, "Opening %s ...\n", path);
+-        void *h = dl_dlopen(path, NULL);
+-# ifdef NO_JAVA9_SUPPORT
+-        /* ignore Java 9+ */
+-        if (h && dl_dlsym(h, "JVM_DefineModule")) {
+-            BD_DEBUG(DBG_CRIT | DBG_BDJ, "Ignoring JVM %s: looks like Java 9 or later\n", path);
+-            dl_dlclose(h);
+-            h = NULL;
+-        }
+-# endif
+-        X_FREE(path);
+-        return h;
+-}
+-
+-static void *_jvm_dlopen_a(const char *java_home,
+-                           const char * const *jvm_dir, unsigned num_jvm_dir,
+-                           const char *jvm_lib)
++int bdj_jvm_available(BDJ_CONFIG *storage)
+ {
+-  unsigned ii;
+-  void *dll = NULL;
+-
+-  if (!java_home) {
+-      BD_DEBUG(DBG_BDJ, "Opening %s ...\n", jvm_lib);
+-      return dl_dlopen(jvm_lib, NULL);
+-  }
+-
+-  for (ii = 0; !dll && ii < num_jvm_dir; ii++) {
+-      dll = _jvm_dlopen(java_home, jvm_dir[ii], jvm_lib);
+-  }
+-
+-  return dll;
++    (void)storage;
++    return BDJ_CHECK_NO_JVM;
+ }
+ 
+-#if defined(__APPLE__) && !defined(HAVE_BDJ_J2ME)
+-static void *_load_jli_macos()
++BDJAVA *bdj_open(const char *path, struct bluray *bd,
++                 const char *bdj_disc_id, BDJ_CONFIG *storage)
+ {
+-    const char *java_home = NULL;
+-    static const char * const jli_dir[]  = {
+-        "jre/lib/jli", "lib/jli",
+-    };
+-    const unsigned num_jli_dir  = sizeof(jli_dir)  / sizeof(jli_dir[0]);
+-
+-    static const char jli_lib[] = "libjli";
+-    void *handle;
+-
+-    /* JAVA_HOME set, use it */
+-    java_home = getenv("JAVA_HOME");
+-    if (java_home) {
+-        return _jvm_dlopen_a(java_home, jli_dir, num_jli_dir, jli_lib);
+-    }
+-
+-    java_home = _java_home_macos();
+-    if (java_home) {
+-        handle = _jvm_dlopen_a(java_home, jli_dir, num_jli_dir, jli_lib);
+-        if (handle) {
+-            return handle;
+-        }
+-    }
+-    // check if the JRE is installed:
+-    return _jvm_dlopen(jre_plugin_path, "lib/jli", jli_lib);
++    (void)path;
++    (void)bd;
++    (void)bdj_disc_id;
++    (void)storage;
++    return NULL;
+ }
+-#endif
+ 
+-static void *_load_jvm(const char **p_java_home, const char *app_java_home)
++void bdj_close(BDJAVA *bdjava)
+ {
+-#ifdef HAVE_BDJ_J2ME
+-# ifdef _WIN32
+-    static const char * const jvm_path[] = {NULL, JDK_HOME};
+-    static const char * const jvm_dir[]  = {"bin"};
+-    static const char         jvm_lib[]  = "cvmi";
+-# else
+-    static const char * const jvm_path[] = {NULL, JDK_HOME, "/opt/PhoneME"};
+-    static const char * const jvm_dir[]  = {"bin"};
+-    static const char         jvm_lib[]  = "libcvm";
+-# endif
+-#else /* HAVE_BDJ_J2ME */
+-# ifdef _WIN32
+-    static const char * const jvm_path[] = {NULL, JDK_HOME};
+-    static const char * const jvm_dir[]  = {"jre\\bin\\server",
+-                                            "bin\\server",
+-                                            "jre\\bin\\client",
+-                                            "bin\\client",
+-    };
+-    static const char         jvm_lib[]  = "jvm";
+-# else
+-#  ifdef __APPLE__
+-    static const char * const jvm_path[] = {NULL, JDK_HOME, MACOS_JRE_HOME};
+-    static const char * const jvm_dir[]  = {"jre/lib/server",
+-                                            "lib/server"};
+-#  else
+-    static const char * const jvm_path[] = {NULL,
+-                                            JDK_HOME,
+-#    ifdef __FreeBSD__
+-                                            "/usr/local/openjdk8",
+-                                            "/usr/local/openjdk11",
+-                                            "/usr/local/openjdk17",
+-#    elif defined(__OpenBSD__)
+-                                            "/usr/local/jdk-1.8.0",
+-                                            "/usr/local/jdk-11",
+-                                            "/usr/local/jdk-17",
+-#    else
+-                                            "/etc/alternatives/java_sdk_openjdk",
+-                                            "/etc/alternatives/java_sdk",
+-                                            "/usr/lib/jvm/default-java",
+-                                            "/usr/lib/jvm/default",
+-                                            "/usr/lib/jvm/jre",
+-                                            "/usr/lib/jvm/",
+-                                            "/etc/java-config-2/current-system-vm",
+-                                            "/usr/lib/jvm/java-8-openjdk",
+-                                            "/usr/lib/jvm/java-8-openjdk-" JAVA_ARCH,
+-                                            "/usr/lib/jvm/java-11-openjdk",
+-                                            "/usr/lib/jvm/java-11-openjdk-" JAVA_ARCH,
+-                                            "/usr/lib/jvm/java-17-openjdk",
+-                                            "/usr/lib/jvm/java-17-openjdk-" JAVA_ARCH,
+-#    endif
+-    };
+-    static const char * const jvm_dir[]  = {"jre/lib/" JAVA_ARCH "/server",
+-                                            "lib/" JAVA_ARCH "/server",
+-                                            "lib/server",
+-                                            "jre/lib/" JAVA_ARCH "/client",
+-                                            "lib/" JAVA_ARCH "/client",
+-                                            "lib/client",
+-    };
+-#  endif
+-    static const char         jvm_lib[]  = "libjvm";
+-# endif
+-#endif
+-    const unsigned num_jvm_dir  = sizeof(jvm_dir)  / sizeof(jvm_dir[0]);
+-    const unsigned num_jvm_path = sizeof(jvm_path) / sizeof(jvm_path[0]);
+-
+-    const char *java_home = NULL;
+-    unsigned    path_ind;
+-    void       *handle = NULL;
+-
+-    /* Application provided JAVA_HOME overrides everything else */
+-    if (app_java_home) {
+-        BD_DEBUG(DBG_BDJ, "Using application-provided JAVA_HOME '%s'\n", app_java_home);
+-        *p_java_home = app_java_home;
+-        return _jvm_dlopen_a(app_java_home, jvm_dir, num_jvm_dir, jvm_lib);
+-    }
+-
+-    /* JAVA_HOME set, use it */
+-    java_home = getenv("JAVA_HOME");
+-    if (java_home) {
+-        BD_DEBUG(DBG_BDJ, "Using JAVA_HOME '%s'\n", java_home);
+-        *p_java_home = java_home;
+-        return _jvm_dlopen_a(java_home, jvm_dir, num_jvm_dir, jvm_lib);
+-    }
+-
+-#if defined(_WIN32) && !defined(HAVE_BDJ_J2ME)
+-    /* Try Windows registry */
+-    handle = _load_jvm_win32(p_java_home);
+-    if (handle) {
+-        return handle;
+-    }
+-#endif
+-
+-#if defined(__APPLE__) && !defined(HAVE_BDJ_J2ME)
+-    java_home = _java_home_macos();
+-    if (java_home) {
+-        handle = _jvm_dlopen_a(java_home, jvm_dir, num_jvm_dir, jvm_lib);
+-        if (handle) {
+-            *p_java_home = java_home;
+-            return handle;
+-        }
+-    }
+-    // check if the JRE is installed:
+-    handle = _jvm_dlopen(jre_plugin_path, "lib/server", jvm_lib);
+-    if (handle) {
+-        *p_java_home = jre_plugin_path;
+-        return handle;
+-    }
+-#endif
+-
+-    BD_DEBUG(DBG_BDJ, "JAVA_HOME not set, trying default locations\n");
+-
+-    /* try our pre-defined locations */
+-    for (path_ind = 0; !handle && path_ind < num_jvm_path; path_ind++) {
+-        if (jvm_path[path_ind] && !jvm_path[path_ind][0]) {
+-            /* skip empty JVM_HOME */
+-        } else if (jvm_path[path_ind] && file_path_exists(jvm_path[path_ind]) < 0) {
+-            BD_DEBUG(DBG_BDJ, "Skipping %s (not found)\n", jvm_path[path_ind]);
+-        } else {
+-            *p_java_home = jvm_path[path_ind];
+-            handle = _jvm_dlopen_a(jvm_path[path_ind], jvm_dir, num_jvm_dir, jvm_lib);
+-        }
+-    }
+-
+-    if (!*p_java_home) {
+-        *p_java_home = dl_get_path();
+-    }
+-
+-    return handle;
++    (void)bdjava;
+ }
+ 
+-static int _can_read_file(const char *fn)
++int bdj_process_event(BDJAVA *bdjava, unsigned ev, unsigned param)
+ {
+-    BD_FILE_H *fp;
+-
+-    if (!fn) {
+-        return 0;
+-    }
+-
+-    fp = file_open(fn, "rb");
+-    if (fp) {
+-        uint8_t b;
+-        int result = (int)file_read(fp, &b, 1);
+-        file_close(fp);
+-        if (result == 1) {
+-            return 1;
+-        }
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Error reading %s\n", fn);
+-    }
+-    return 0;
++    (void)bdjava;
++    (void)ev;
++    (void)param;
++    return -1;
+ }
+ 
+ void bdj_config_cleanup(BDJ_CONFIG *p)
+ {
+     X_FREE(p->cache_root);
+     X_FREE(p->persistent_root);
+-    X_FREE(p->java_home);
+     X_FREE(p->classpath[0]);
+     X_FREE(p->classpath[1]);
+-}
+-
+-static char *_find_libbluray_jar0()
+-{
+-    // pre-defined search paths for libbluray.jar
+-    static const char * const jar_paths[] = {
+-#ifndef _WIN32
+-#  if defined(__FreeBSD__) || defined(__OpenBSD__)
+-        "/usr/local/share/java/" BDJ_JARFILE,
+-#  else
+-        "/usr/share/java/" BDJ_JARFILE,
+-        "/usr/share/libbluray/lib/" BDJ_JARFILE,
+-#  endif
+-#endif
+-        BDJ_JARFILE,
+-    };
+-
+-    unsigned i;
+-
+-    // check if overriding the classpath
+-    const char *classpath = getenv("LIBBLURAY_CP");
+-    if (classpath) {
+-        size_t cp_len = strlen(classpath);
+-        char *jar;
+-
+-        // directory or file ?
+-        if (cp_len > 0 && (classpath[cp_len - 1] == '/' || classpath[cp_len - 1] == '\\')) {
+-            jar = str_printf("%s%s", classpath, BDJ_JARFILE);
+-        } else {
+-            jar = str_dup(classpath);
+-        }
+-
+-        if (!jar) {
+-            BD_DEBUG(DBG_CRIT, "out of memory\n");
+-            return NULL;
+-        }
+-
+-        if (_can_read_file(jar)) {
+-            return jar;
+-        }
+-
+-        X_FREE(jar);
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "invalid LIBBLURAY_CP %s\n", classpath);
+-        return NULL;
+-    }
+-
+-    BD_DEBUG(DBG_BDJ, "LIBBLURAY_CP not set, searching for "BDJ_JARFILE" ...\n");
+-
+-    // check directory where libbluray.so was loaded from
+-    const char *lib_path = dl_get_path();
+-    if (lib_path) {
+-        for(i =0; i<2; i++) {
+-            const char * relinstalldir[2] = { "",
+-                                              ".." DIR_SEP "share" DIR_SEP "java" DIR_SEP };
+-            char *cp = str_printf("%s%s%s", lib_path, relinstalldir[i], BDJ_JARFILE);
+-            if (!cp) {
+-                BD_DEBUG(DBG_CRIT, "out of memory\n");
+-                return NULL;
+-            }
+-
+-            BD_DEBUG(DBG_BDJ, "Checking %s ...\n", cp);
+-            if (_can_read_file(cp)) {
+-                BD_DEBUG(DBG_BDJ, "using %s\n", cp);
+-                return cp;
+-            }
+-            X_FREE(cp);
+-        }
+-    }
+-
+-    // check pre-defined directories
+-    for (i = 0; i < sizeof(jar_paths) / sizeof(jar_paths[0]); i++) {
+-        BD_DEBUG(DBG_BDJ, "Checking %s ...\n", jar_paths[i]);
+-        if (_can_read_file(jar_paths[i])) {
+-            BD_DEBUG(DBG_BDJ, "using %s\n", jar_paths[i]);
+-            return str_dup(jar_paths[i]);
+-        }
+-    }
+-
+-    BD_DEBUG(DBG_BDJ | DBG_CRIT, BDJ_JARFILE" not found.\n");
+-    return NULL;
+-}
+-
+-static char *_find_libbluray_jar1(const char *jar0)
+-{
+-    char *jar1;
+-    int   cut;
+-
+-    cut = (int)strlen(jar0) - (int)strlen(VERSION) - 9;
+-    if (cut <= 0)
+-        return NULL;
+-
+-    jar1 = str_printf("%.*sawt-%s", cut, jar0, jar0 + cut);
+-    if (!jar1)
+-        return NULL;
+-
+-    if (!_can_read_file(jar1)) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Cant access AWT jar file %s\n", jar1);
+-        X_FREE(jar1);
+-    }
+-
+-    return jar1;
+-}
+-
+-static int _find_libbluray_jar(BDJ_CONFIG *storage)
+-{
+-    if (!storage->classpath[0]) {
+-        storage->classpath[0] = _find_libbluray_jar0();
+-        X_FREE(storage->classpath[1]);
+-        if (!storage->classpath[0])
+-            return 0;
+-    }
+-
+-    if (!storage->classpath[1]) {
+-        storage->classpath[1] = _find_libbluray_jar1(storage->classpath[0]);
+-        if (!storage->classpath[1]) {
+-            X_FREE(storage->classpath[0]);
+-            X_FREE(storage->classpath[1]);
+-        }
+-    }
+-
+-    return !!storage->classpath[0];
+-}
+-
+-static const char *_bdj_persistent_root(BDJ_CONFIG *storage)
+-{
+-    const char *root;
+-    char       *data_home;
+-
+-    if (storage->no_persistent_storage) {
+-        return NULL;
+-    }
+-
+-    if (!storage->persistent_root) {
+-
+-        root = getenv("LIBBLURAY_PERSISTENT_ROOT");
+-        if (root) {
+-            return root;
+-        }
+-
+-        data_home = file_get_data_home();
+-        if (data_home) {
+-            storage->persistent_root = str_printf("%s" DIR_SEP "bluray" DIR_SEP "dvb.persistent.root" DIR_SEP, data_home);
+-            X_FREE(data_home);
+-            BD_DEBUG(DBG_BDJ, "LIBBLURAY_PERSISTENT_ROOT not set, using %s\n", storage->persistent_root);
+-        }
+-
+-        if (!storage->persistent_root) {
+-            BD_DEBUG(DBG_BDJ | DBG_CRIT, "WARNING: BD-J persistent root not set\n");
+-        }
+-    }
+-
+-    return storage->persistent_root;
+-}
+-
+-static const char *_bdj_buda_root(BDJ_CONFIG *storage)
+-{
+-    const char *root;
+-    char       *cache_home;
+-
+-    if (storage->no_persistent_storage) {
+-        return NULL;
+-    }
+-
+-    if (!storage->cache_root) {
+-
+-        root = getenv("LIBBLURAY_CACHE_ROOT");
+-        if (root) {
+-            return root;
+-        }
+-
+-        cache_home = file_get_cache_home();
+-        if (cache_home) {
+-            storage->cache_root = str_printf("%s" DIR_SEP "bluray" DIR_SEP "bluray.bindingunit.root" DIR_SEP, cache_home);
+-            X_FREE(cache_home);
+-            BD_DEBUG(DBG_BDJ, "LIBBLURAY_CACHE_ROOT not set, using %s\n", storage->cache_root);
+-        }
+-
+-        if (!storage->cache_root) {
+-            BD_DEBUG(DBG_BDJ | DBG_CRIT, "WARNING: BD-J cache root not set\n");
+-        }
+-    }
+-
+-    return storage->cache_root;
+-}
+-
+-static int _get_method(JNIEnv *env, jclass *cls, jmethodID *method_id,
+-                       const char *class_name, const char *method_name, const char *method_sig)
+-{
+-    *method_id = NULL;
+-    *cls = (*env)->FindClass(env, class_name);
+-    if (!*cls) {
+-        (*env)->ExceptionDescribe(env);
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Failed to locate class %s\n", class_name);
+-        (*env)->ExceptionClear(env);
+-        return 0;
+-    }
+-
+-    *method_id = (*env)->GetStaticMethodID(env, *cls, method_name, method_sig);
+-    if (!*method_id) {
+-        (*env)->ExceptionDescribe(env);
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Failed to locate class %s method %s %s\n",
+-                 class_name, method_name, method_sig);
+-        (*env)->DeleteLocalRef(env, *cls);
+-        *cls = NULL;
+-        (*env)->ExceptionClear(env);
+-        return 0;
+-    }
+-
+-    return 1;
+-}
+-
+-static int _bdj_init(JNIEnv *env, struct bluray *bd, const char *disc_root, const char *bdj_disc_id,
+-                     BDJ_CONFIG *storage)
+-{
+-    if (!bdj_register_native_methods(env)) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Couldn't register native methods.\n");
+-    }
+-
+-    // initialize class org.videolan.Libbluray
+-    jclass init_class;
+-    jmethodID init_id;
+-    if (!_get_method(env, &init_class, &init_id,
+-                     "org/videolan/Libbluray", "init",
+-                     "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V")) {
+-        return 0;
+-    }
+-
+-    const char *disc_id = (bdj_disc_id && bdj_disc_id[0]) ? bdj_disc_id : "00000000000000000000000000000000";
+-    jlong param_bdjava_ptr = (jlong)(intptr_t) bd;
+-    jstring param_disc_id = (*env)->NewStringUTF(env, disc_id);
+-    jstring param_disc_root = (*env)->NewStringUTF(env, disc_root);
+-    jstring param_persistent_root = (*env)->NewStringUTF(env, _bdj_persistent_root(storage));
+-    jstring param_buda_root = (*env)->NewStringUTF(env, _bdj_buda_root(storage));
+-
+-    (*env)->CallStaticVoidMethod(env, init_class, init_id,
+-                                 param_bdjava_ptr, param_disc_id, param_disc_root,
+-                                 param_persistent_root, param_buda_root);
+-
+-    (*env)->DeleteLocalRef(env, init_class);
+-    (*env)->DeleteLocalRef(env, param_disc_id);
+-    (*env)->DeleteLocalRef(env, param_disc_root);
+-    (*env)->DeleteLocalRef(env, param_persistent_root);
+-    (*env)->DeleteLocalRef(env, param_buda_root);
+-
+-    if ((*env)->ExceptionOccurred(env)) {
+-        (*env)->ExceptionDescribe(env);
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Failed to initialize BD-J (uncaught exception)\n");
+-        (*env)->ExceptionClear(env);
+-        return 0;
+-    }
+-
+-    return 1;
+-}
+-
+-int bdj_jvm_available(BDJ_CONFIG *storage)
+-{
+-    const char *java_home = NULL;
+-    void* jvm_lib = _load_jvm(&java_home, storage->java_home);
+-    if (!jvm_lib) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "BD-J check: Failed to load JVM library\n");
+-        return BDJ_CHECK_NO_JVM;
+-    }
+-    dl_dlclose(jvm_lib);
+-
+-    if (!_find_libbluray_jar(storage)) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "BD-J check: Failed to load libbluray.jar\n");
+-        return BDJ_CHECK_NO_JAR;
+-    }
+-
+-    BD_DEBUG(DBG_BDJ, "BD-J check: OK\n");
+-
+-    return BDJ_CHECK_OK;
+-}
+-
+-static int _find_jvm(void *jvm_lib, JNIEnv **env, JavaVM **jvm)
+-{
+-    fptr_JNI_GetCreatedJavaVMs JNI_GetCreatedJavaVMs_fp;
+-
+-    *(void **)(&JNI_GetCreatedJavaVMs_fp) = dl_dlsym(jvm_lib, "JNI_GetCreatedJavaVMs");
+-    if (JNI_GetCreatedJavaVMs_fp == NULL) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Couldn't find symbol JNI_GetCreatedJavaVMs.\n");
+-        return 0;
+-    }
+-
+-    jsize nVMs = 0;
+-    JavaVM* javavm = NULL;
+-
+-    int result = JNI_GetCreatedJavaVMs_fp(&javavm, 1, &nVMs);
+-    if (result == JNI_OK && nVMs > 0) {
+-      *jvm = javavm;
+-      (**jvm)->AttachCurrentThread(*jvm, (void**)env, NULL);
+-      return 1;
+-    }
+-
+-    return 0;
+-}
+-
+-/* Export packages for Xlets */
+-static const char * const java_base_exports[] = {
+-        "javax.media" ,
+-        "javax.media.protocol",
+-        "javax.tv.graphics",
+-        "javax.tv.service",
+-        "javax.tv.service.guide",
+-        "javax.tv.service.selection",
+-        "javax.tv.service.transport",
+-        "javax.tv.service.navigation",
+-        "javax.tv.net",
+-        "javax.tv.locator",
+-        "javax.tv.util",
+-        "javax.tv.media",
+-        "javax.tv.xlet",
+-        "javax.microedition.xlet",
+-        "org.davic.resources",
+-        "org.davic.net",
+-        "org.davic.media",
+-        "org.davic.mpeg",
+-        "org.dvb.user",
+-        "org.dvb.dsmcc",
+-        "org.dvb.application",
+-        "org.dvb.ui",
+-        "org.dvb.test",
+-        "org.dvb.lang",
+-        "org.dvb.event",
+-        "org.dvb.io.ixc",
+-        "org.dvb.io.persistent",
+-        "org.dvb.media",
+-        "org.havi.ui",
+-        "org.havi.ui.event",
+-        "org.bluray.application",
+-        "org.bluray.ui",
+-        "org.bluray.ui.event",
+-        "org.bluray.net",
+-        "org.bluray.storage",
+-        "org.bluray.vfs",
+-        "org.bluray.bdplus",
+-        "org.bluray.system",
+-        "org.bluray.media",
+-        "org.bluray.ti",
+-        "org.bluray.ti.selection",
+-        "org.blurayx.s3d.ui",
+-        "org.blurayx.s3d.system",
+-        "org.blurayx.s3d.media",
+-        "org.blurayx.s3d.ti",
+-        "org.blurayx.uhd.ui",
+-        "org.blurayx.uhd.system",
+-        "org.blurayx.uhd.ti",
+-        "com.aacsla.bluray.online",
+-        "com.aacsla.bluray.mc",
+-        "com.aacsla.bluray.mt",
+-        "org.videolan.backdoor", /* entry for injected Xlet / runtime fixes */
+-};
+-static const size_t num_java_base_exports = sizeof(java_base_exports) / sizeof(java_base_exports[0]);
+-
+-static int _create_jvm(void *jvm_lib, const char *java_home, BDJ_CONFIG *cfg,
+-                       JNIEnv **env, JavaVM **jvm)
+-{
+-    (void)java_home;  /* used only with J2ME */
+-
+-    fptr_JNI_CreateJavaVM JNI_CreateJavaVM_fp;
+-    JavaVMOption option[96];
+-    int n = 0, result, java_9;
+-    JavaVMInitArgs args;
+-
+-    *(void **)(&JNI_CreateJavaVM_fp) = dl_dlsym(jvm_lib, "JNI_CreateJavaVM");
+-    if (JNI_CreateJavaVM_fp == NULL) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Couldn't find symbol JNI_CreateJavaVM.\n");
+-        return 0;
+-    }
+-
+-#ifdef HAVE_BDJ_J2ME
+-    java_9 = 0;
+-#else
+-    java_9 = !!dl_dlsym(jvm_lib, "JVM_DefineModule");
+-    if (java_9) {
+-        BD_DEBUG(DBG_BDJ, "Detected Java 9 or later JVM\n");
+-    }
+-#endif
+-
+-    memset(option, 0, sizeof(option));
+-
+-    option[n++].optionString = str_dup   ("-Dawt.toolkit=java.awt.BDToolkit");
+-    option[n++].optionString = str_dup   ("-Djava.awt.graphicsenv=java.awt.BDGraphicsEnvironment");
+-    option[n++].optionString = str_dup   ("-Djava.awt.headless=false");
+-    option[n++].optionString = str_dup   ("-Xms256M");
+-    option[n++].optionString = str_dup   ("-Xmx256M");
+-    option[n++].optionString = str_dup   ("-Xss2048k");
+-#ifdef HAVE_BDJ_J2ME
+-    option[n++].optionString = str_printf("-Djava.home=%s", java_home);
+-    option[n++].optionString = str_printf("-Xbootclasspath/a:%s/lib/xmlparser.jar", java_home);
+-    option[n++].optionString = str_dup   ("-XfullShutdown");
+-#endif
+-
+-#ifdef _WIN32
+-# define CLASSPATH_FORMAT_P "%s;%s"
+-#else
+-# define CLASSPATH_FORMAT_P "%s:%s"
+-#endif
+-
+-    if (!java_9) {
+-      option[n++].optionString = str_dup   ("-Djavax.accessibility.assistive_technologies= ");
+-      option[n++].optionString = str_printf("-Xbootclasspath/p:" CLASSPATH_FORMAT_P, cfg->classpath[0], cfg->classpath[1]);
+-    } else {
+-      option[n++].optionString = str_printf("--patch-module=java.base=%s", cfg->classpath[0]);
+-      option[n++].optionString = str_printf("--patch-module=java.desktop=%s", cfg->classpath[1]);
+-
+-      /* Fix module graph */
+-
+-      option[n++].optionString = str_dup("--add-reads=java.base=java.desktop");
+-      /* org.videolan.IxcRegistryImpl -> java.rmi.Remote */
+-      option[n++].optionString = str_dup("--add-reads=java.base=java.rmi");
+-      /* org.videolan.FontIndex -> java.xml. */
+-      option[n++].optionString = str_dup("--add-reads=java.base=java.xml");
+-      /* AWT needs to access logger and Xlet context */
+-      option[n++].optionString = str_dup("--add-opens=java.base/org.videolan=java.desktop");
+-      /* AWT needs to acess DVBGraphics */
+-      option[n++].optionString = str_dup("--add-exports=java.base/org.dvb.ui=java.desktop");
+-      /* org.havi.ui.HBackgroundImage needs to access sun.awt.image.FileImageSource */
+-      option[n++].optionString = str_dup("--add-exports=java.desktop/sun.awt.image=java.base");
+-
+-      /* Export BluRay packages to Xlets */
+-      for (size_t idx = 0; idx < num_java_base_exports; idx++) {
+-          option[n++].optionString = str_printf("--add-exports=java.base/%s=ALL-UNNAMED", java_base_exports[idx]);
+-      }
+-    }
+-
+-    /* JVM debug options */
+-
+-    if (getenv("BDJ_JVM_DISABLE_JIT")) {
+-        BD_DEBUG(DBG_CRIT | DBG_BDJ, "Disabling BD-J JIT\n");
+-        option[n++].optionString = str_dup("-Xint");
+-    }
+-    if (getenv("BDJ_JVM_DEBUG")) {
+-        BD_DEBUG(DBG_CRIT | DBG_BDJ, "Enabling BD-J debug mode\n");
+-        option[n++].optionString = str_dup("-ea");
+-        //option[n++].optionString = str_dup("-verbose");
+-        //option[n++].optionString = str_dup("-verbose:class,gc,jni");
+-        option[n++].optionString = str_dup("-Xdebug");
+-        option[n++].optionString = str_dup("-Xrunjdwp:transport=dt_socket,address=8000,server=y,suspend=n");
+-    }
+-
+-#ifdef HAVE_BDJ_J2ME
+-    /*
+-      see: http://docs.oracle.com/javame/config/cdc/cdc-opt-impl/ojmeec/1.0/runtime/html/cvm.htm#CACBHBJB
+-      trace method execution: BDJ_JVM_TRACE=0x0002
+-      trace exceptions:       BDJ_JVM_TRACE=0x4000
+-    */
+-    if (getenv("BDJ_JVM_TRACE")) {
+-        option[n++].optionString = str_printf("-Xtrace:%s", getenv("BDJ_JVM_TRACE"));
+-    }
+-#endif
+-
+-    args.version = JNI_VERSION_1_4;
+-    args.nOptions = n;
+-    args.options = option;
+-    args.ignoreUnrecognized = JNI_FALSE; // don't ignore unrecognized options
+-
+-#ifdef _WIN32
+-    /* ... in windows, JVM options are not UTF8 but current system code page ... */
+-    /* luckily, most BD-J options can be passed in as java strings later. But, not class path. */
+-    int ii;
+-    for (ii = 0; ii < n; ii++) {
+-        char *tmp = _utf8_to_cp(option[ii].optionString);
+-        if (tmp) {
+-            X_FREE(option[ii].optionString);
+-            option[ii].optionString = tmp;
+-        } else {
+-            BD_DEBUG(DBG_BDJ | DBG_CRIT, "Failed to convert %s\n", option[ii].optionString);
+-        }
+-    }
+-#endif
+-
+-    result = JNI_CreateJavaVM_fp(jvm, (void**) env, &args);
+-
+-    while (--n >= 0) {
+-        X_FREE(option[n].optionString);
+-    }
+-
+-    if (result != JNI_OK || !*env) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Failed to create new Java VM. JNI_CreateJavaVM result: %d\n", result);
+-        return 0;
+-    }
+-    BD_DEBUG(DBG_BDJ , "Created Java VM %p (env %p)\n", (void *)jvm, (void *)*env);
+-
+-    return 1;
+-}
+-
+-BDJAVA* bdj_open(const char *path, struct bluray *bd,
+-                 const char *bdj_disc_id, BDJ_CONFIG *cfg)
+-{
+-    BD_DEBUG(DBG_BDJ, "bdj_open()\n");
+-
+-    if (!_find_libbluray_jar(cfg)) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "BD-J start failed: " BDJ_JARFILE " not found.\n");
+-        return NULL;
+-    }
+-
+-#if defined(__APPLE__) && !defined(HAVE_BDJ_J2ME)
+-    /* On macOS we need to load libjli to workaround a bug where the wrong
+-     * version would be used: https://bugs.openjdk.java.net/browse/JDK-7131356
+-     */
+-    void* jli_lib = _load_jli_macos();
+-    if (!jli_lib) {
+-        BD_DEBUG(DBG_BDJ, "Wasn't able to load JLI\n");
+-    }
+-#endif
+-
+-    // first load the jvm using dlopen
+-    const char *java_home = NULL;
+-    void* jvm_lib = _load_jvm(&java_home, cfg->java_home);
+-
+-    if (!jvm_lib) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "Wasn't able to load JVM\n");
+-        return 0;
+-    }
+-
+-    BDJAVA* bdjava = calloc(1, sizeof(BDJAVA));
+-    if (!bdjava) {
+-        dl_dlclose(jvm_lib);
+-        return NULL;
+-    }
+-
+-    JNIEnv* env = NULL;
+-    JavaVM *jvm = NULL;
+-    if (!_find_jvm(jvm_lib, &env, &jvm) &&
+-        !_create_jvm(jvm_lib, java_home, cfg, &env, &jvm)) {
+-
+-        X_FREE(bdjava);
+-        dl_dlclose(jvm_lib);
+-        return NULL;
+-    }
+-
+-#if defined(__APPLE__) && !defined(HAVE_BDJ_J2ME)
+-    bdjava->h_libjli = jli_lib;
+-#endif
+-    bdjava->h_libjvm = jvm_lib;
+-    bdjava->jvm = jvm;
+-
+-    if (debug_mask & DBG_JNI) {
+-        int version = (int)(*env)->GetVersion(env);
+-        BD_DEBUG(DBG_BDJ, "Java JNI version: %d.%d\n", version >> 16, version & 0xffff);
+-    }
+-
+-    if (!_bdj_init(env, bd, path, bdj_disc_id, cfg)) {
+-        bdj_close(bdjava);
+-        return NULL;
+-    }
+-
+-    /* detach java main thread (CreateJavaVM attachs calling thread to JVM) */
+-    (*bdjava->jvm)->DetachCurrentThread(bdjava->jvm);
+-
+-    return bdjava;
+-}
+-
+-void bdj_close(BDJAVA *bdjava)
+-{
+-    JNIEnv *env;
+-    int attach = 0;
+-    jclass shutdown_class;
+-    jmethodID shutdown_id;
+-
+-    if (!bdjava) {
+-        return;
+-    }
+-
+-    BD_DEBUG(DBG_BDJ, "bdj_close()\n");
+-
+-    if (bdjava->jvm) {
+-        if ((*bdjava->jvm)->GetEnv(bdjava->jvm, (void**)&env, JNI_VERSION_1_4) != JNI_OK) {
+-            (*bdjava->jvm)->AttachCurrentThread(bdjava->jvm, (void**)&env, NULL);
+-            attach = 1;
+-        }
+-
+-        if (_get_method(env, &shutdown_class, &shutdown_id,
+-                           "org/videolan/Libbluray", "shutdown", "()V")) {
+-            (*env)->CallStaticVoidMethod(env, shutdown_class, shutdown_id);
+-
+-            if ((*env)->ExceptionOccurred(env)) {
+-                (*env)->ExceptionDescribe(env);
+-                BD_DEBUG(DBG_BDJ | DBG_CRIT, "Failed to shutdown BD-J (uncaught exception)\n");
+-                (*env)->ExceptionClear(env);
+-            }
+-
+-            (*env)->DeleteLocalRef(env, shutdown_class);
+-        }
+-
+-        bdj_unregister_native_methods(env);
+-
+-        if (attach) {
+-            (*bdjava->jvm)->DetachCurrentThread(bdjava->jvm);
+-        }
+-    }
+-
+-    if (bdjava->h_libjvm) {
+-        dl_dlclose(bdjava->h_libjvm);
+-    }
+-
+-#if defined(__APPLE__) && !defined(HAVE_BDJ_J2ME)
+-    if (bdjava->h_libjli) {
+-        dl_dlclose(bdjava->h_libjli);
+-    }
+-#endif
+-
+-    X_FREE(bdjava);
+-}
+-
+-int bdj_process_event(BDJAVA *bdjava, unsigned ev, unsigned param)
+-{
+-    static const char * const ev_name[] = {
+-        /*  0 */ "NONE",
+-
+-        /*  1 */ "START",
+-        /*  2 */ "STOP",
+-        /*  3 */ "PSR102",
+-
+-        /*  4 */ "PLAYLIST",
+-        /*  5 */ "PLAYITEM",
+-        /*  6 */ "CHAPTER",
+-        /*  7 */ "MARK",
+-        /*  8 */ "PTS",
+-        /*  9 */ "END_OF_PLAYLIST",
+-
+-        /* 10 */ "SEEK",
+-        /* 11 */ "RATE",
+-
+-        /* 12 */ "ANGLE",
+-        /* 13 */ "AUDIO_STREAM",
+-        /* 14 */ "SUBTITLE",
+-        /* 15 */ "SECONDARY_STREAM",
+-
+-        /* 16 */ "VK_KEY",
+-        /* 17 */ "UO_MASKED",
+-        /* 18 */ "MOUSE",
+-    };
+-
+-    JNIEnv* env;
+-    int attach = 0;
+-    jclass event_class;
+-    jmethodID event_id;
+-    int result = -1;
+-
+-    if (!bdjava) {
+-        return -1;
+-    }
+-
+-    if (ev > BDJ_EVENT_LAST) {
+-        BD_DEBUG(DBG_BDJ | DBG_CRIT, "bdj_process_event(%d,%d): unknown event\n", ev, param);
+-    }
+-    // Disable too verbose logging (PTS)
+-    else if (ev != BDJ_EVENT_PTS) {
+-        BD_DEBUG(DBG_BDJ, "bdj_process_event(%s,%d)\n", ev_name[ev], param);
+-    }
+-
+-    if ((*bdjava->jvm)->GetEnv(bdjava->jvm, (void**)&env, JNI_VERSION_1_4) != JNI_OK) {
+-        (*bdjava->jvm)->AttachCurrentThread(bdjava->jvm, (void**)&env, NULL);
+-        attach = 1;
+-    }
+-
+-    if (_get_method(env, &event_class, &event_id,
+-                       "org/videolan/Libbluray", "processEvent", "(II)Z")) {
+-        if ((*env)->CallStaticBooleanMethod(env, event_class, event_id, (jint)ev, (jint)param)) {
+-            result = 0;
+-        }
+-
+-        if ((*env)->ExceptionOccurred(env)) {
+-            (*env)->ExceptionDescribe(env);
+-            BD_DEBUG(DBG_BDJ | DBG_CRIT, "bdj_process_event(%u,%u) failed (uncaught exception)\n", ev, param);
+-            (*env)->ExceptionClear(env);
+-        }
+-
+-        (*env)->DeleteLocalRef(env, event_class);
+-    }
+-
+-    if (attach) {
+-        (*bdjava->jvm)->DetachCurrentThread(bdjava->jvm);
+-    }
+-
+-    return result;
++    X_FREE(p->java_home);
+ }
+--- a/src/libbluray/disc/aacs.c
++++ b/src/libbluray/disc/aacs.c
+@@ -17,349 +17,88 @@
+  * <http://www.gnu.org/licenses/>.
+  */
+ 
++/*
++ * CHANGED for Goldwing Media Player on 23 December 2026.
++ *
++ * The original looks for a library that opens AACS and hands the disc to it.
++ * This one looks for nothing and loads nothing. It still says whether a disc
++ * is locked, so that a player can tell the person, and every other question
++ * gets the answer "there is none".
++ */
++
+ #if HAVE_CONFIG_H
+ #include "config.h"
+ #endif
+ 
+ #include "aacs.h"
+ 
+-#include "file/dl.h"
+-#include "file/file.h"
+-#include "util/logging.h"
+-#include "util/macro.h"
+-#include "util/strutl.h"
+-
+-#include <stdlib.h>
+-#include <string.h>
+-
+-
+-struct bd_aacs {
+-    void           *h_libaacs;   /* library handle from dlopen */
+-    void           *aacs;        /* aacs handle from aacs_open() */
+-
+-    const uint8_t *disc_id;
+-    uint32_t       mkbv;
+-
+-    /* function pointers */
+-    fptr_int       decrypt_unit;
+-    fptr_int       decrypt_bus;
+-
+-    int            impl_id;
+-};
+-
+-
+-static void _libaacs_close(BD_AACS *p)
+-{
+-    if (p->aacs) {
+-        DL_CALL(p->h_libaacs, aacs_close, p->aacs);
+-        p->aacs = NULL;
+-    }
+-}
+-
+-static void _unload(BD_AACS *p)
+-{
+-    _libaacs_close(p);
+-
+-    if (p->h_libaacs) {
+-        dl_dlclose(p->h_libaacs);
+-    }
+-}
+-
+-void libaacs_unload(BD_AACS **p)
+-{
+-    if (p && *p) {
+-        _unload(*p);
+-        X_FREE(*p);
+-    }
+-}
++#include <stddef.h>
+ 
+ int libaacs_required(void *have_file_handle, int (*have_file)(void *, const char *, const char *))
+ {
+-    if (have_file(have_file_handle, "AACS", "Unit_Key_RO.inf")) {
+-        BD_DEBUG(DBG_BLURAY, "AACS" DIR_SEP "Unit_Key_RO.inf found. Disc seems to be AACS protected.\n");
+-        return 1;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "AACS" DIR_SEP "Unit_Key_RO.inf not found. No AACS protection.\n");
+-    return 0;
++    return have_file(have_file_handle, "AACS", "Unit_Key_RO.inf") ? 1 : 0;
+ }
+ 
+-#define IMPL_USER       0
+-#define IMPL_LIBAACS    1
+-#define IMPL_LIBMMBD    2
+-
+-static void *_open_libaacs(int *impl_id)
++BD_AACS *libaacs_load(int force_mmbd)
+ {
+-    const char * const libaacs[] = {
+-      getenv("LIBAACS_PATH"),
+-      "libaacs",
+-      "libmmbd",
+-#ifdef _WIN64
+-      "libmmbd64",
+-#endif
+-    };
+-    unsigned ii;
+-
+-    for (ii = *impl_id; ii < sizeof(libaacs) / sizeof(libaacs[0]); ii++) {
+-        if (libaacs[ii]) {
+-            void *handle = dl_dlopen(libaacs[ii], "0");
+-            if (handle) {
+-                /* One more libmmbd check. This is needed if libaacs is just a link to libmmbd ... */
+-                fptr_int32 fp;
+-                *(void **)(&fp) = dl_dlsym(handle, "bdplus_get_code_date");
+-                if (fp && fp(NULL) == 0) {
+-                    ii = IMPL_LIBMMBD;
+-                }
+-
+-                *impl_id = ii;
+-                BD_DEBUG(DBG_BLURAY, "Using %s for AACS\n", libaacs[ii]);
+-                return handle;
+-            }
+-        }
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY | DBG_CRIT, "No usable AACS libraries found!\n");
++    (void)force_mmbd;
+     return NULL;
+ }
+ 
+-static BD_AACS *_load(int impl_id)
+-{
+-    BD_AACS *p = calloc(1, sizeof(BD_AACS));
+-    if (!p) {
+-        return NULL;
+-    }
+-    p->impl_id = impl_id;
+-
+-    p->h_libaacs = _open_libaacs(&p->impl_id);
+-    if (!p->h_libaacs) {
+-        X_FREE(p);
+-        return NULL;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "Loading aacs library (%p)\n", p->h_libaacs);
+-
+-    *(void **)(&p->decrypt_unit) = dl_dlsym(p->h_libaacs, "aacs_decrypt_unit");
+-    *(void **)(&p->decrypt_bus)  = dl_dlsym(p->h_libaacs, "aacs_decrypt_bus");
+-
+-    if (!p->decrypt_unit) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "libaacs dlsym failed! (%p)\n", p->h_libaacs);
+-        libaacs_unload(&p);
+-        return NULL;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "Loaded libaacs (%p)\n", p->h_libaacs);
+-
+-    if (file_open != file_open_default()) {
+-        BD_DEBUG(DBG_BLURAY, "Registering libaacs filesystem handler %p (%p)\n", (void *)(intptr_t)file_open, p->h_libaacs);
+-        DL_CALL(p->h_libaacs, aacs_register_file, file_open);
+-    }
+-
+-    return p;
+-}
+-
+-BD_AACS *libaacs_load(int force_mmbd)
++int libaacs_open(BD_AACS *p, const char *device,
++                 void *file_open_handle, AACS_FILE_OPEN2 file_open_fp,
++                 const char *keyfile_path)
+ {
+-    return _load(force_mmbd ? IMPL_LIBMMBD : 0);
++    (void)p;
++    (void)device;
++    (void)file_open_handle;
++    (void)file_open_fp;
++    (void)keyfile_path;
++    return 1;
+ }
+ 
+-int libaacs_open(BD_AACS *p, const char *device,
+-                   void *file_open_handle, AACS_FILE_OPEN2 file_open_fp,
+-                   const char *keyfile_path)
+-
++void libaacs_unload(BD_AACS **p)
+ {
+-    int error_code = 0;
+-
+-    fptr_p_void open;
+-    fptr_p_void open2;
+-    fptr_p_void init;
+-    fptr_int    open_device;
+-    fptr_int    aacs_get_mkb_version;
+-    fptr_p_void aacs_get_disc_id;
+-
+-    _libaacs_close(p);
+-
+-    *(void **)(&open)  = dl_dlsym(p->h_libaacs, "aacs_open");
+-    *(void **)(&open2) = dl_dlsym(p->h_libaacs, "aacs_open2");
+-    *(void **)(&init)  = dl_dlsym(p->h_libaacs, "aacs_init");
+-    *(void **)(&aacs_get_mkb_version) = dl_dlsym(p->h_libaacs, "aacs_get_mkb_version");
+-    *(void **)(&aacs_get_disc_id)     = dl_dlsym(p->h_libaacs, "aacs_get_disc_id");
+-    *(void **)(&open_device)          = dl_dlsym(p->h_libaacs, "aacs_open_device");
+-
+-    if (init && open_device) {
+-        p->aacs = init();
+-        DL_CALL(p->h_libaacs, aacs_set_fopen, p->aacs, file_open_handle, file_open_fp);
+-        error_code = open_device(p->aacs, device, keyfile_path);
+-    } else if (open2) {
+-        BD_DEBUG(DBG_BLURAY, "Using old aacs_open2(), no UDF support available\n");
+-        p->aacs = open2(device, keyfile_path, &error_code);
+-
+-        /* libmmbd needs dev: for devices */
+-        if (!p->aacs && p->impl_id == IMPL_LIBMMBD && !strncmp(device, "/dev/", 5)) {
+-            char *tmp_device = str_printf("dev:%s", device);
+-            if (tmp_device) {
+-                p->aacs = open2(tmp_device, keyfile_path, &error_code);
+-                X_FREE(tmp_device);
+-            }
+-        }
+-    } else if (open) {
+-        BD_DEBUG(DBG_BLURAY, "Using old aacs_open(), no verbose error reporting available\n");
+-        p->aacs = open(device, keyfile_path);
+-    } else {
+-        BD_DEBUG(DBG_BLURAY, "aacs_open() not found\n");
++    if (p) {
++        *p = NULL;
+     }
+-
+-    if (error_code) {
+-        /* failed. try next aacs implementation if available. */
+-        BD_AACS *p2 = _load(p->impl_id + 1);
+-        if (p2) {
+-            if (!libaacs_open(p2, device, file_open_handle, file_open_fp, keyfile_path)) {
+-                /* succeed - swap implementations */
+-                _unload(p);
+-                *p = *p2;
+-                X_FREE(p2);
+-                return 0;
+-            }
+-            /* failed - report original errors */
+-            libaacs_unload(&p2);
+-        }
+-    }
+-
+-    if (p->aacs) {
+-        if (aacs_get_mkb_version) {
+-            p->mkbv = aacs_get_mkb_version(p->aacs);
+-        }
+-        if (aacs_get_disc_id) {
+-            p->disc_id = (const uint8_t *)aacs_get_disc_id(p->aacs);
+-        }
+-        return error_code;
+-    }
+-
+-    return error_code ? error_code : 1;
+ }
+ 
+-/*
+- *
+- */
+-
+ void libaacs_select_title(BD_AACS *p, uint32_t title)
+ {
+-    if (p && p->aacs) {
+-        DL_CALL(p->h_libaacs, aacs_select_title, p->aacs, title);
+-    }
++    (void)p;
++    (void)title;
+ }
+ 
+ int libaacs_decrypt_unit(BD_AACS *p, uint8_t *buf)
+ {
+-    if (p && p->aacs) {
+-        if (!p->decrypt_unit(p->aacs, buf)) {
+-            BD_DEBUG(DBG_AACS | DBG_CRIT, "Unable decrypt unit (AACS)!\n");
+-
+-            return -1;
+-        } // decrypt
+-    } // aacs
+-
++    (void)p;
++    (void)buf;
+     return 0;
+ }
+ 
+ int libaacs_decrypt_bus(BD_AACS *p, uint8_t *buf)
+ {
+-    if (p && p->aacs && p->decrypt_bus) {
+-        if (p->decrypt_bus(p->aacs, buf) > 0) {
+-            return 0;
+-        }
+-    }
+-
+-    BD_DEBUG(DBG_AACS | DBG_CRIT, "Unable to BUS decrypt unit (AACS)!\n");
++    (void)p;
++    (void)buf;
+     return -1;
+ }
+ 
+-/*
+- *
+- */
+-
+ uint32_t libaacs_get_mkbv(BD_AACS *p)
+ {
+-    return p ? p->mkbv : 0;
++    (void)p;
++    return 0;
+ }
+ 
+ int libaacs_get_bec_enabled(BD_AACS *p)
+ {
+-    fptr_int get_bec;
+-
+-    if (!p || !p->h_libaacs) {
+-        return 0;
+-    }
+-
+-    *(void **)(&get_bec) = dl_dlsym(p->h_libaacs, "aacs_get_bus_encryption");
+-    if (!get_bec) {
+-        BD_DEBUG(DBG_BLURAY, "aacs_get_bus_encryption() dlsym failed!\n");
+-        return 0;
+-    }
+-
+-    return get_bec(p->aacs) == 3;
+-}
+-
+-static const uint8_t *_get_data(BD_AACS *p, const char *func)
+-{
+-    fptr_p_void fp;
+-
+-    *(void **)(&fp) = dl_dlsym(p->h_libaacs, func);
+-    if (!fp) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "%s() dlsym failed!\n", func);
+-        return NULL;
+-    }
+-
+-    return (const uint8_t*)fp(p->aacs);
+-}
+-
+-static const char *_type2str(int type)
+-{
+-    switch (type) {
+-    case BD_AACS_DISC_ID:            return "DISC_ID";
+-    case BD_AACS_MEDIA_VID:          return "MEDIA_VID";
+-    case BD_AACS_MEDIA_PMSN:         return "MEDIA_PMSN";
+-    case BD_AACS_DEVICE_BINDING_ID:  return "DEVICE_BINDING_ID";
+-    case BD_AACS_DEVICE_NONCE:       return "DEVICE_NONCE";
+-    case BD_AACS_MEDIA_KEY:          return "MEDIA_KEY";
+-    case BD_AACS_CONTENT_CERT_ID:    return "CONTENT_CERT_ID";
+-    case BD_AACS_BDJ_ROOT_CERT_HASH: return "BDJ_ROOT_CERT_HASH";
+-    default: return "???";
+-    }
++    (void)p;
++    return 0;
+ }
+ 
+-BD_PRIVATE const uint8_t *libaacs_get_aacs_data(BD_AACS *p, int type)
++const uint8_t *libaacs_get_aacs_data(BD_AACS *p, int type)
+ {
+-    if (!p || !p->aacs) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "get_aacs_data(%s): libaacs not initialized!\n", _type2str(type));
+-        return NULL;
+-    }
+-
+-    switch (type) {
+-        case BD_AACS_DISC_ID:
+-            return p->disc_id;
+-
+-        case BD_AACS_MEDIA_VID:
+-            return _get_data(p, "aacs_get_vid");
+-
+-        case BD_AACS_MEDIA_PMSN:
+-            return _get_data(p, "aacs_get_pmsn");
+-
+-        case BD_AACS_DEVICE_BINDING_ID:
+-            return _get_data(p, "aacs_get_device_binding_id");
+-
+-        case BD_AACS_DEVICE_NONCE:
+-            return _get_data(p, "aacs_get_device_nonce");
+-
+-        case BD_AACS_MEDIA_KEY:
+-            return _get_data(p, "aacs_get_mk");
+-
+-        case BD_AACS_CONTENT_CERT_ID:
+-            return _get_data(p, "aacs_get_content_cert_id");
+-
+-        case BD_AACS_BDJ_ROOT_CERT_HASH:
+-            return _get_data(p, "aacs_get_bdj_root_cert_hash");
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY | DBG_CRIT, "get_aacs_data(): unknown query %d\n", type);
++    (void)p;
++    (void)type;
+     return NULL;
+ }
+--- a/src/libbluray/disc/bdplus.c
++++ b/src/libbluray/disc/bdplus.c
+@@ -17,392 +17,133 @@
+  * <http://www.gnu.org/licenses/>.
+  */
+ 
++/*
++ * CHANGED for Goldwing Media Player on 23 December 2026.
++ *
++ * The original looks for a library that opens BD+ and hands the disc to it.
++ * This one looks for nothing and loads nothing. It still says whether a disc
++ * has BD+, and every other question gets the answer "there is none".
++ */
++
+ #if HAVE_CONFIG_H
+ #include "config.h"
+ #endif
+ 
+ #include "bdplus.h"
+ 
+-#include "file/dl.h"
+-#include "file/file.h"
+-#include "util/logging.h"
+-#include "util/macro.h"
+-#include "util/strutl.h"
+-
+-#include <stdlib.h>
+-#include <string.h>
+-
+-
+-struct bd_bdplus {
+-    void           *h_libbdplus; /* library handle from dlopen */
+-
+-    void           *bdplus;      /* bdplus handle from bdplus_open() */
+-
+-    /* functions */
+-    fptr_int32     event;
+-    fptr_p_void    m2ts;
+-    fptr_int32     m2ts_close;
+-    fptr_int32     seek;
+-    fptr_int32     fixup;
+-
+-    /* old API */
+-    fptr_p_void    title;
+-
+-    int impl_id;
+-};
+-
+-
+-static void _libbdplus_close(BD_BDPLUS *p)
+-{
+-    if (p->bdplus) {
+-        DL_CALL(p->h_libbdplus, bdplus_free, p->bdplus);
+-        p->bdplus = NULL;
+-    }
+-}
+-
+-static void _unload(BD_BDPLUS *p)
+-{
+-    _libbdplus_close(p);
+-
+-    if (p->h_libbdplus) {
+-        dl_dlclose(p->h_libbdplus);
+-    }
+-}
+-
+-void libbdplus_unload(BD_BDPLUS **p)
+-{
+-    if (p && *p) {
+-        _unload(*p);
+-        X_FREE(*p);
+-    }
+-}
++#include <stddef.h>
+ 
+ int libbdplus_required(void *have_file_handle, int (*have_file)(void *, const char *, const char *))
+ {
+-    if (have_file(have_file_handle, "BDSVM", "00000.svm")) {
+-        BD_DEBUG(DBG_BLURAY, "BDSVM" DIR_SEP "00000.svm found. Disc seems to be BD+ protected.\n");
+-        return 1;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "BDSVM" DIR_SEP "00000.svm not found. No BD+ protection.\n");
+-    return 0;
++    return have_file(have_file_handle, "BDSVM", "00000.svm") ? 1 : 0;
+ }
+ 
+-#define IMPL_USER       0
+-#define IMPL_LIBBDPLUS  1
+-#define IMPL_LIBMMBD    2
+-
+-static void *_libbdplus_open(int *impl_id)
+-{
+-    const char * const libbdplus[] = {
+-      getenv("LIBBDPLUS_PATH"),
+-      "libbdplus",
+-      "libmmbd",
+-#ifdef _WIN64
+-      "libmmbd64",
+-#endif
+-    };
+-    unsigned ii;
+-
+-    for (ii = *impl_id; ii < sizeof(libbdplus) / sizeof(libbdplus[0]); ii++) {
+-        if (libbdplus[ii]) {
+-            void *handle = dl_dlopen(libbdplus[ii], "0");
+-            if (handle) {
+-                /* One more libmmbd check. This is needed if libbdplus is just a link to libmmbd ... */
+-                fptr_int32 fp;
+-                *(void **)(&fp) = dl_dlsym(handle, "bdplus_get_code_date");
+-                if (fp && fp(NULL) == 0) {
+-                    ii = IMPL_LIBMMBD;
+-                }
+-
+-                *impl_id = ii;
+-                BD_DEBUG(DBG_BLURAY, "Using %s for BD+\n", libbdplus[ii]);
+-                return handle;
+-            }
+-        }
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY | DBG_CRIT, "No usable BD+ libraries found!\n");
++BD_BDPLUS *libbdplus_load(void)
++{
+     return NULL;
+ }
+ 
+ int libbdplus_is_mmbd(BD_BDPLUS *p)
+ {
+-    return p && (p->impl_id == IMPL_LIBMMBD);
+-}
+-
+-static BD_BDPLUS *_load(int impl_id)
+-{
+-    BD_BDPLUS *p = calloc(1, sizeof(BD_BDPLUS));
+-    if (!p) {
+-        return NULL;
+-    }
+-    p->impl_id = impl_id;
+-
+-    BD_DEBUG(DBG_BDPLUS, "attempting to load libbdplus\n");
+-
+-    p->h_libbdplus = _libbdplus_open(&p->impl_id);
+-    if (!p->h_libbdplus) {
+-        X_FREE(p);
+-        return NULL;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "Loading libbdplus (%p)\n", p->h_libbdplus);
+-
+-    *(void **)(&p->event)      = dl_dlsym(p->h_libbdplus, "bdplus_event");
+-    *(void **)(&p->m2ts)       = dl_dlsym(p->h_libbdplus, "bdplus_m2ts");
+-    *(void **)(&p->seek)       = dl_dlsym(p->h_libbdplus, "bdplus_seek");
+-    *(void **)(&p->fixup)      = dl_dlsym(p->h_libbdplus, "bdplus_fixup");
+-    *(void **)(&p->m2ts_close) = dl_dlsym(p->h_libbdplus, "bdplus_m2ts_close");
+-    if (!p->m2ts) {
+-        /* Old API */
+-        *(void **)(&p->title)  = dl_dlsym(p->h_libbdplus, "bdplus_set_title");
+-        if (!p->title) {
+-            *(void **)(&p->title)  = dl_dlsym(p->h_libbdplus, "bdplus_set_m2ts");
+-        }
+-    }
+-
+-    if (!p->seek || !p->fixup || !((p->m2ts && p->m2ts_close) || p->title)) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "libbdplus dlsym failed! (%p)\n", p->h_libbdplus);
+-        libbdplus_unload(&p);
+-        return NULL;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "Loaded libbdplus (%p)\n", p->h_libbdplus);
+-    return p;
+-}
+-
+-BD_BDPLUS *libbdplus_load()
+-{
+-    return _load(0);
++    (void)p;
++    return 0;
+ }
+ 
+ int libbdplus_init(BD_BDPLUS *p, const char *root, const char *device,
+                    void *file_open_handle, BDPLUS_FILE_OPEN file_open_fp,
+                    const uint8_t *vid, const uint8_t *mk)
+ {
+-    fptr_p_void    bdplus_init;
+-    fptr_void      set_fopen;
+-
+-    _libbdplus_close(p);
+-
+-    /* force libmmbd BD+ if no AACS media key:
+-     * - libbdplus requires media key
+-     * - libmmbd does not export media key
+-     *   (=> libbdplus won't work with libmmbd AACS)
+-     */
+-    if (mk == NULL && p->impl_id == IMPL_LIBBDPLUS) {
+-        BD_BDPLUS *p2 = _load(IMPL_LIBMMBD);
+-        if (p2) {
+-            if (!libbdplus_init(p2, root, device, file_open_handle, file_open_fp, vid, mk)) {
+-                /* succeed - swap implementations */
+-                _unload(p);
+-                *p = *p2;
+-                X_FREE(p2);
+-                return 0;
+-            }
+-            /* failed - continue with original bd+ implementation */
+-            libbdplus_unload(&p2);
+-        }
+-    }
+-
+-    /* */
+-
+-    *(void **)(&bdplus_init) = dl_dlsym(p->h_libbdplus, "bdplus_init");
+-    *(void **)(&set_fopen)   = dl_dlsym(p->h_libbdplus, "bdplus_set_fopen");
+-
+-    if (!bdplus_init) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "libbdplus dlsym(bdplus_init) failed! (%p)\n", p->h_libbdplus);
+-        return -1;
+-    }
+-
+-    if (set_fopen) {
+-        /* New libbdplus. Use libbluray for file I/O */
+-        p->bdplus = bdplus_init(NULL, NULL, vid);
+-        set_fopen(p->bdplus, file_open_handle, file_open_fp);
+-    } else if (root) {
+-        /* Old libbdplus or libmmbd. Disc is mounted. */
+-        p->bdplus = bdplus_init(root, NULL, vid);
+-    } else if (device) {
+-        /* Unmounted device */
+-        if (p->impl_id == IMPL_LIBMMBD && !strncmp(device, "/dev/", 5)) {
+-            char *tmp = str_printf("dev:%s", device);
+-            if (tmp) {
+-                p->bdplus = bdplus_init(tmp, NULL, vid);
+-                X_FREE(tmp);
+-            }
+-        } else {
+-            BD_DEBUG(DBG_BLURAY | DBG_CRIT, "Too old libbdplus detected. Disc must be mounted first.\n");
+-        }
+-    }
+-
+-    if (!p->bdplus) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "bdplus_init() failed! (%p)\n", p->h_libbdplus);
+-        return -1;
+-    }
+-
+-    DL_CALL(p->h_libbdplus, bdplus_set_mk, p->bdplus, mk);
+-
+-    return 0;
++    (void)p;
++    (void)root;
++    (void)device;
++    (void)file_open_handle;
++    (void)file_open_fp;
++    (void)vid;
++    (void)mk;
++    return -1;
+ }
+ 
+-static uint32_t _bdplus_get(BD_BDPLUS *p, const char *func)
++void libbdplus_unload(BD_BDPLUS **p)
+ {
+-    if (p && p->bdplus) {
+-        fptr_int32 fp;
+-        *(void **)(&fp) = dl_dlsym(p->h_libbdplus, func);
+-        if (fp) {
+-            return fp(p->bdplus);
+-        }
++    if (p) {
++        *p = NULL;
+     }
+-    return 0;
+ }
+ 
+ int libbdplus_get_gen(BD_BDPLUS *p)
+ {
+-    return _bdplus_get(p, "bdplus_get_code_gen");
++    (void)p;
++    return 0;
+ }
+ 
+ int libbdplus_get_date(BD_BDPLUS *p)
+ {
+-    return _bdplus_get(p, "bdplus_get_code_date");
++    (void)p;
++    return 0;
+ }
+ 
+ const uint8_t *libbdplus_get_data(BD_BDPLUS *p, int type)
+ {
+-    switch (type) {
+-        case BD_BDPLUS_TYPE:
+-            if (libbdplus_is_mmbd(p)) {
+-                return (const uint8_t *)"mmbd";
+-            }
+-            if ((int32_t)_bdplus_get(p, "bdplus_is_cached") > 0) {
+-                return (const uint8_t *)"mmbd;libbdplus";
+-            }
+-            break;
+-    }
+-
++    (void)p;
++    (void)type;
+     return NULL;
+ }
+ 
+ void libbdplus_event(BD_BDPLUS *p, uint32_t event, uint32_t param1, uint32_t param2)
+ {
+-    if (p && p->bdplus && p->event) {
+-        p->event(p->bdplus, event, param1, param2);
+-    }
++    (void)p;
++    (void)event;
++    (void)param1;
++    (void)param2;
+ }
+ 
+ void libbdplus_mmap(BD_BDPLUS *p, uint32_t region_id, void *mem)
+ {
+-    if (p && p->bdplus) {
+-        DL_CALL(p->h_libbdplus, bdplus_mmap, p->bdplus, region_id, mem);
+-    }
++    (void)p;
++    (void)region_id;
++    (void)mem;
+ }
+ 
+ void libbdplus_psr(BD_BDPLUS *p, void *regs, void *read, void *write)
+ {
+-    if (p && p->bdplus) {
+-        DL_CALL(p->h_libbdplus, bdplus_psr, p->bdplus, regs, read, write);
+-    }
++    (void)p;
++    (void)regs;
++    (void)read;
++    (void)write;
+ }
+ 
+ void libbdplus_start(BD_BDPLUS *p)
+ {
+-    if (p && p->bdplus) {
+-        DL_CALL(p->h_libbdplus, bdplus_start, p->bdplus);
+-    }
++    (void)p;
+ }
+ 
+-/*
+- *  stream layer
+- */
+-
+-struct bd_bdplus_st {
+-    BD_BDPLUS *lib;
+-    void      *st;
+-};
+-
+ BD_BDPLUS_ST *libbdplus_m2ts(BD_BDPLUS *p, uint32_t clip_id, uint64_t pos)
+ {
+-    if (p && p->bdplus) {
+-
+-        if (!p->m2ts) {
+-            /* use old API */
+-            BD_BDPLUS_ST *ret = calloc(1, sizeof(BD_BDPLUS_ST));
+-            if (ret) {
+-                ret->lib = p;
+-                ret->st  = NULL;
+-                p->title(p->bdplus, clip_id);
+-                p->seek(p->bdplus, pos);
+-            }
+-            return ret;
+-        }
+-
+-        void *st = p->m2ts(p->bdplus, clip_id);
+-
+-        if (!st) {
+-            BD_DEBUG(DBG_BLURAY | DBG_CRIT, "BD+ failed for clip %05d.m2ts\n", clip_id);
+-
+-        } else if (p->seek(st, pos) < 0) {
+-            BD_DEBUG(DBG_BLURAY | DBG_CRIT, "BD+ seek failed for clip %05d.m2ts\n", clip_id);
+-            p->m2ts_close(st);
+-        } else {
+-            BD_BDPLUS_ST *ret = calloc(1, sizeof(BD_BDPLUS_ST));
+-            if (ret) {
+-                ret->lib = p;
+-                ret->st  = st;
+-                BD_DEBUG(DBG_BLURAY | DBG_CRIT, "BD+ active for clip %05d.m2ts\n", clip_id);
+-            }
+-            return ret;
+-        }
+-    }
+-
++    (void)p;
++    (void)clip_id;
++    (void)pos;
+     return NULL;
+ }
+ 
+ int libbdplus_m2ts_close(BD_BDPLUS_ST **p)
+ {
+-    int result = -1;
+-    if (p && *p) {
+-        if ((*p)->lib && (*p)->st) {
+-            result = (*p)->lib->m2ts_close((*p)->st);
+-        }
+-        X_FREE(*p);
++    if (p) {
++        *p = NULL;
+     }
+-
+-    return result;
++    return -1;
+ }
+ 
+ int libbdplus_seek(BD_BDPLUS_ST *p, uint64_t pos)
+ {
+-    if (p) {
+-        if (p->st) {
+-            return p->lib->seek(p->st, pos);
+-        } else {
+-            /* use old API */
+-            return p->lib->seek(p->lib->bdplus, pos);
+-        }
+-    }
+-
++    (void)p;
++    (void)pos;
+     return -1;
+ }
+ 
+ int libbdplus_fixup(BD_BDPLUS_ST *p, uint8_t *buf, int len)
+ {
+-    if (p && !p->lib->m2ts) {
+-        /* use old API */
+-        return p->lib->fixup(p->lib->bdplus, len, buf);
+-    }
+-
+-    if (p && p->st) {
+-        int32_t numFixes;
+-        numFixes = p->lib->fixup(p->st, len, buf);
+-#if 1
+-        if (numFixes) {
+-            BD_DEBUG(DBG_BDPLUS, "BD+ did %d fixups\n", numFixes);
+-        }
+-#endif
+-        return numFixes;
+-    }
+-
++    (void)p;
++    (void)buf;
++    (void)len;
+     return -1;
+ }
+--- a/src/libbluray/disc/dec.c
++++ b/src/libbluray/disc/dec.c
+@@ -173,82 +173,6 @@
+     return 0;
+ }
+ 
+-static int _libaacs_init(BD_DEC *dec, struct dec_dev *dev,
+-                         BD_ENC_INFO *i, const char *keyfile_path)
+-{
+-    int result;
+-    const uint8_t *disc_id;
+-
+-    if (!dec->aacs) {
+-        return 0;
+-    }
+-
+-    result = libaacs_open(dec->aacs, dev->device, dev->file_open_vfs_handle, dev->pf_file_open_vfs, keyfile_path);
+-
+-    i->aacs_error_code = result;
+-    i->aacs_handled    = !result;
+-    i->aacs_mkbv       = libaacs_get_mkbv(dec->aacs);
+-    disc_id = libaacs_get_aacs_data(dec->aacs, BD_AACS_DISC_ID);
+-    if (disc_id) {
+-        memcpy(i->disc_id, disc_id, 20);
+-    }
+-
+-    if (result) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "aacs_open() failed: %d!\n", result);
+-        libaacs_unload(&dec->aacs);
+-        return 0;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "Opened libaacs\n");
+-    return 1;
+-}
+-
+-static int _libbdplus_init(BD_DEC *dec, struct dec_dev *dev,
+-                           BD_ENC_INFO *i,
+-                           void *regs, void *psr_read, void *psr_write)
+-{
+-    if (!dec->bdplus) {
+-        return 0;
+-    }
+-
+-    const uint8_t *vid = libaacs_get_aacs_data(dec->aacs, BD_AACS_MEDIA_VID);
+-    const uint8_t *mk  = libaacs_get_aacs_data(dec->aacs, BD_AACS_MEDIA_KEY);
+-    if (!vid) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "BD+ initialization failed (no AACS ?)\n");
+-        libbdplus_unload(&dec->bdplus);
+-        return 0;
+-    }
+-
+-    if (libbdplus_init(dec->bdplus, dev->root, dev->device, dev->file_open_bdrom_handle, dev->pf_file_open_bdrom, vid, mk)) {
+-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "bdplus_init() failed\n");
+-
+-        i->bdplus_handled = 0;
+-        libbdplus_unload(&dec->bdplus);
+-        return 0;
+-    }
+-
+-    BD_DEBUG(DBG_BLURAY, "libbdplus initialized\n");
+-
+-    /* map player memory regions */
+-    libbdplus_mmap(dec->bdplus, 0, regs);
+-    libbdplus_mmap(dec->bdplus, 1, (void*)((uint8_t *)regs + sizeof(uint32_t) * 128));
+-
+-    /* connect registers */
+-    libbdplus_psr(dec->bdplus, regs, psr_read, psr_write);
+-
+-    i->bdplus_gen     = libbdplus_get_gen(dec->bdplus);
+-    i->bdplus_date    = libbdplus_get_date(dec->bdplus);
+-    i->bdplus_handled = 1;
+-
+-    if (i->bdplus_date == 0) {
+-        // libmmbd -> no menu support
+-        //BD_DEBUG(DBG_BLURAY | DBG_CRIT, "WARNING: using libmmbd for BD+. On-disc menus won't work with all discs.\n");
+-        //i->no_menu_support = 1;
+-    }
+-
+-    return 1;
+-}
+-
+ static int _dec_detect(struct dec_dev *dev, BD_ENC_INFO *i)
+ {
+     /* Check for AACS */
+@@ -263,23 +187,6 @@
+     return 1;
+ }
+ 
+-static void _dec_load(BD_DEC *dec, BD_ENC_INFO *i)
+-{
+-    int force_mmbd_aacs = 0;
+-
+-    if (i->bdplus_detected) {
+-        /* load BD+ library and check BD+ library type. libmmbd doesn't work with libaacs */
+-        dec->bdplus = libbdplus_load();
+-        force_mmbd_aacs = dec->bdplus && libbdplus_is_mmbd(dec->bdplus);
+-    }
+-
+-    /* load AACS library */
+-    dec->aacs = libaacs_load(force_mmbd_aacs);
+-
+-    i->libaacs_detected   = !!dec->aacs;
+-    i->libbdplus_detected = !!dec->bdplus;
+-}
+-
+ /*
+  *
+  */
+@@ -288,39 +195,24 @@
+                  const char *keyfile_path,
+                  void *regs, void *psr_read, void *psr_write)
+ {
+-    BD_DEC *dec = NULL;
++    (void)keyfile_path;
++    (void)regs;
++    (void)psr_read;
++    (void)psr_write;
+ 
+     memset(enc_info, 0, sizeof(*enc_info));
+ 
+-    /* detect AACS/BD+ */
+-    if (!_dec_detect(dev, enc_info)) {
+-        return NULL;
+-    }
+-
+-    dec = calloc(1, sizeof(BD_DEC));
+-    if (!dec) {
+-        return NULL;
+-    }
+-
+-    /* load compatible libraries */
+-    _dec_load(dec, enc_info);
+-
+-    /* init decoding libraries */
+-    /* BD+ won't help unless AACS works ... */
+-    if (_libaacs_init(dec, dev, enc_info, keyfile_path)) {
+-        _libbdplus_init(dec, dev, enc_info, regs, psr_read, psr_write);
+-    }
+-
+-    if (!enc_info->aacs_handled) {
+-        /* AACS failed, clean up */
+-        dec_close(&dec);
+-    }
+-
+-    /* BD+ failure may be non-fatal (not all titles in disc use BD+).
+-     * Keep working AACS decoder even if BD+ init failed
++    /*
++     * CHANGED for Goldwing Media Player on 23 December 2026.
++     *
++     * Say whether the disc is locked, and stop there. The original goes on to
++     * load the libraries that open it.
+      */
++    if (_dec_detect(dev, enc_info)) {
++        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "This disc is locked, and this copy of libbluray opens no locks.\n");
++    }
+ 
+-    return dec;
++    return NULL;
+ }
+ 
+ void dec_close(BD_DEC **pp)
+--- a/src/libbluray/disc/disc.c
++++ b/src/libbluray/disc/disc.c
+@@ -732,15 +732,12 @@
+     if (disc->dec) {
+         return dec_data(disc->dec, type);
+     }
+-    if (type == 0x1000) {
+-        /* this shouldn't cause any extra optical disc access */
+-        BD_DIR_H *d = disc->pf_dir_open_bdrom(disc->fs_handle, "MAKEMKV");
+-        if (d) {
+-            dir_close(d);
+-            BD_DEBUG(DBG_FILE, "Detected MakeMKV backup data\n");
+-            return (const uint8_t *)"mmbd;backup";
+-        }
+-    }
++    /*
++     * CHANGED for Goldwing Media Player on 23 December 2026.
++     *
++     * The original goes on to tell Java programs on the disc that it is a copy
++     * made with MakeMKV. There is no Java here to tell.
++     */
+     return NULL;
+ }
+ 

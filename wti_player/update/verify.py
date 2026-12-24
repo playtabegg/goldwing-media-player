@@ -17,7 +17,7 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from ..version import PUBLISHER
 
@@ -28,9 +28,9 @@ EXPECTED_SUBJECT_CN = PUBLISHER
 EXPECTED_ISSUER_PREFIX = "Microsoft ID Verified"
 
 
-def powershell_path() -> Path:
+def powershell_path() -> PureWindowsPath:
     root = os.environ.get("SystemRoot") or r"C:\Windows"
-    return Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return PureWindowsPath(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 
 
 def authenticode_names(path: Path) -> tuple[str, str] | None:

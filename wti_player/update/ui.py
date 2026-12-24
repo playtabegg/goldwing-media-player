@@ -9,17 +9,19 @@ kept between checks.
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
-from .. import strings
+from .. import repairs, strings
 from .apply import launch_installer
 from .check import Outcome, check_for_update
 from .download import DownloadProblem, download_installer
-from .feed import Release, Stopped
+from .feed import Release, Stopped, fetch_bytes
 from .keys import trusted_keys
 from .verify import is_ours
 
@@ -40,13 +42,23 @@ def _pool() -> QThreadPool:
 OnInstalled = Callable[[str], None]
 
 
+#: Every one ever made, which is one to a window. A worker answers to it, and a
+#: network may take longer to answer than a person takes to quit. A worker also
+#: asks first whether it was cancelled: when the program ends, Qt takes these
+#: apart as well, and speaking to one then takes the program down.
+_kept: list[UpdateCheck] = []
+
+
 class UpdateCheck(QObject):
     _checked = pyqtSignal(object, int)
     _downloaded = pyqtSignal(object, int)
     _progressed = pyqtSignal(int, int, int)
 
     def __init__(self, parent: QObject | None = None) -> None:
-        super().__init__(parent)
+        # Not the window's own, or it would be gone with the window.
+        super().__init__(None if repairs.ON else parent)
+        if repairs.ON:
+            _kept.append(self)
         self._generation = 0
         self._on_outcome: OnOutcome | None = None
         self._on_installed: OnInstalled | None = None
@@ -55,6 +67,7 @@ class UpdateCheck(QObject):
         self._downloaded.connect(self._deliver_download)
         self._progressed.connect(self._deliver_progress)
         self.busy = False
+        self._checking: threading.Thread | None = None
 
     def start(self, on_outcome: OnOutcome, *, check: Callable[[], Outcome] | None = None) -> None:
         """Run one check. A second click while one runs is ignored."""
@@ -66,6 +79,16 @@ class UpdateCheck(QObject):
         self._on_outcome = on_outcome
         work = check or check_for_update
         signal = self._checked
+        owner = self
+        if check is None and repairs.ON:
+
+            def fetch(url: str, cap: int) -> bytes:
+                if owner._generation != generation:
+                    raise Stopped("The check was stopped.")
+                return fetch_bytes(url, cap)
+
+            def work() -> Outcome:
+                return check_for_update(fetch=fetch)
 
         class _Job(QRunnable):
             def run(self) -> None:
@@ -73,9 +96,17 @@ class UpdateCheck(QObject):
                     outcome = work()
                 except Exception:
                     outcome = Outcome(strings.UPDATE_UNEXPECTED)
+                if repairs.ON and owner._generation != generation:
+                    return
                 signal.emit(outcome, generation)
 
         job = _Job()
+        if repairs.ON:
+            # Qt waits for its own pool when a program ends, however long that
+            # takes. For this one, :meth:`wait` does, and not for long.
+            self._checking = threading.Thread(target=job.run, name="goldwing-update-check", daemon=True)
+            self._checking.start()
+            return
         job.setAutoDelete(True)
         _pool().start(job)
 
@@ -87,6 +118,15 @@ class UpdateCheck(QObject):
         a megabyte. :meth:`cancel` stops it: the read ends at its next piece
         and what was fetched is thrown away."""
         if self.busy:
+            return
+        if sys.platform == "darwin":
+            # Nothing is fetched. A Mac runs a new version only when Apple has
+            # signed for it, and what the feed names is a Windows installer.
+            on_installed(strings.UPDATE_NOT_ON_A_MAC)
+            return
+        if sys.platform == "linux":
+            # Nor here: the new Goldwing is one file, on the release's own page.
+            on_installed(strings.UPDATE_NOT_ON_LINUX)
             return
         self.busy = True
         self._generation += 1
@@ -108,6 +148,8 @@ class UpdateCheck(QObject):
                     told = [0]
 
                     def progress(done: int, total: int) -> None:
+                        if repairs.ON and owner._generation != generation:
+                            return
                         # About once a megabyte, and at the end: a signal a piece would flood the window.
                         if done - told[0] >= 1024 * 1024 or (total and done >= total):
                             told[0] = done
@@ -127,6 +169,9 @@ class UpdateCheck(QObject):
                     answer = strings.UPDATE_UNEXPECTED
                 if not isinstance(answer, Path) and folder is not None:
                     shutil.rmtree(folder, ignore_errors=True)
+                if repairs.ON and owner._generation != generation:
+                    _discard(answer)
+                    return
                 signal.emit(answer, generation)
 
         job = _Job()
@@ -140,6 +185,17 @@ class UpdateCheck(QObject):
         self._on_installed = None
         self._on_progress = None
         self.busy = False
+
+    def wait(self, seconds: float) -> None:
+        """Before the program ends: up to this long, for a check still at work.
+
+        A program that ends takes the library for https apart, and a thread that
+        is reading certificates with it at that moment takes the program down.
+        One that is still there after a second waits for the network, and that
+        does no harm."""
+        self.cancel()
+        if self._checking is not None:
+            self._checking.join(seconds)
 
     def _deliver_progress(self, done: int, total: int, generation: int) -> None:
         if generation == self._generation and self._on_progress is not None:

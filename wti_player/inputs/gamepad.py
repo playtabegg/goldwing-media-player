@@ -1,5 +1,8 @@
 """Gamepad support, through XInput, with no third-party dependency.
 
+(On a Mac, through :mod:`.mac_gamepad`, and on Linux through
+:mod:`.linux_gamepad`, which answer in the same shape.)
+
 XInput is four functions in a DLL Windows already has, so a controller costs
 the Player nothing to support and nothing to ship. The reader is a pure
 state machine: :meth:`XInputReader.poll` takes a raw pad state and returns the
@@ -15,8 +18,13 @@ from __future__ import annotations
 import ctypes
 import sys
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from .actions import PlayerAction
+
+if TYPE_CHECKING:
+    from .linux_gamepad import LinuxPads
+    from .mac_gamepad import MacPads
 
 # XInput button bits.
 DPAD_UP = 0x0001
@@ -147,6 +155,16 @@ class GamepadSource:
     def __init__(self) -> None:
         self._dll = None
         self._slot: int | None = None
+        #: The other systems' own reader, off Windows.
+        self._other: MacPads | LinuxPads | None = None
+        if sys.platform == "darwin":
+            from .mac_gamepad import MacPads
+
+            self._other = MacPads()
+        elif sys.platform == "linux":
+            from .linux_gamepad import LinuxPads
+
+            self._other = LinuxPads()
         if sys.platform != "win32":
             return
         for name in self._DLLS:
@@ -158,10 +176,12 @@ class GamepadSource:
 
     @property
     def available(self) -> bool:
-        return self._dll is not None
+        return self._dll is not None or (self._other is not None and self._other.available)
 
     def read(self) -> PadState | None:
         """The current pad state, or ``None`` when nothing is plugged in."""
+        if self._other is not None:
+            return self._other.read()
         if self._dll is None:
             return None
         state = _XInputState()

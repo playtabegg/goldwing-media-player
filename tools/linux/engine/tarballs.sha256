@@ -1,0 +1,33 @@
+# Every file the libraries are made from: SHA-256, name, where it was fetched,
+# and where its maker has it when that is another place. VLC's own source holds a
+# SHA-512 of each, and VideoLAN's recipes check that too.
+
+f61560738926e57f9173510389634d8c06cabedfa857db4b28fb7704707ff128  aribb24-1.0.3.tar.gz  http://downloads.videolan.org/pub/contrib/aribb24/aribb24-1.0.3.tar.gz  https://github.com/nkoriyama/aribb24/archive/v1.0.3.tar.gz
+686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5  dav1d-1.5.4.tar.xz  http://downloads.videolan.org/pub/contrib/dav1d/dav1d-1.5.4.tar.xz  http://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz
+860ab62087e336c1844a70e33196c1790b525fb9a9e7b6ac4fab1a1a4e4d5ce8  faad2-2.11.3.tar.gz  http://downloads.videolan.org/pub/contrib/faad2/faad2-2.11.3.tar.gz  https://github.com/knik0/faad2/archive/refs/tags/2.11.3.tar.gz
+464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c  ffmpeg-8.1.2.tar.xz  http://downloads.videolan.org/pub/contrib/ffmpeg/ffmpeg-8.1.2.tar.xz  https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz
+e322d58a1f48d23d9dd38f432672865f6f79e73a6f9cc5a5f57fcaa83eb5a8e4  flac-1.4.2.tar.xz  http://downloads.videolan.org/pub/contrib/flac/flac-1.4.2.tar.xz  https://github.com/xiph/flac/releases/download/1.4.2/flac-1.4.2.tar.xz
+0cd233f97fc8c67bb3ac27ce8440def5d3ffacf516765b91c2cc654498293495  fribidi-1.0.12.tar.xz  http://downloads.videolan.org/pub/contrib/fribidi/fribidi-1.0.12.tar.xz  https://github.com/fribidi/fribidi/releases/download/v1.0.12/fribidi-1.0.12.tar.xz
+a54a5d8e9380a41fbb762ce367bcbf7704792dfca0d93f1bbca86c5a57902e0e  harfbuzz-14.2.1.tar.xz  http://downloads.videolan.org/pub/contrib/harfbuzz/harfbuzz-14.2.1.tar.xz  https://github.com/harfbuzz/harfbuzz/releases/download/14.2.1/harfbuzz-14.2.1.tar.xz
+8b9eaa13242690ebd03e1728ab1edf97a81a78ed6e83624d493655f31ac95ab5  jpegsrc.v10.tar.gz  http://downloads.videolan.org/pub/contrib/jpeg/jpegsrc.v10.tar.gz  http://www.ijg.org/files/jpegsrc.v10.tar.gz
+2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc  libass-0.17.5.tar.xz  http://downloads.videolan.org/pub/contrib/ass/libass-0.17.5.tar.xz  https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz
+76b5dc40097f28dca4ebb009c98ed51321b2927453f75cc72cf74acd09b9f449  libbluray-1.4.1.tar.xz  http://downloads.videolan.org/pub/videolan/libbluray/1.4.1/libbluray-1.4.1.tar.xz
+02b5998bcf289cdfbd8757bedd5987e681309b0a25b3ffe6cebae599f7a00112  libdvbpsi-1.3.3.tar.bz2  http://downloads.videolan.org/pub/videolan/libdvbpsi/1.3.3/libdvbpsi-1.3.3.tar.bz2
+d06cf1d5ad89390389eeb1eb7d50f70b55ac7538b19aeac8859eed3f2a9908dc  libebml-1.4.6.tar.xz  http://downloads.videolan.org/pub/contrib/ebml/libebml-1.4.6.tar.xz  https://dl.matroska.org/downloads/libebml/libebml-1.4.6.tar.xz
+52c518244d428c2e56c543b98c9135f4a76ff780c32455580b793f60a0a092ad  libgsm_1.0.13.tar.gz  http://downloads.videolan.org/pub/contrib/gsm/libgsm_1.0.13.tar.gz  http://libgsm.sourcearchive.com/downloads/1.0.13/libgsm_1.0.13.orig.tar.gz
+c40e81d5866c3d4bf744e76ce0068d8f388f0e25f7e258ce0c8e76d7adc87b68  libkate-0.4.1.tar.gz  http://downloads.videolan.org/pub/contrib/kate/libkate-0.4.1.tar.gz  http://libkate.googlecode.com/files/libkate-0.4.1.tar.gz
+f4eb229452252600ce48f3c2704c9e6d97b789f81e31c37b0c67dd66f445ea35  libmad-0.16.4.tar.gz  http://downloads.videolan.org/pub/contrib/mad/libmad-0.16.4.tar.gz  https://codeberg.org/tenacityteam/libmad/archive/0.16.4.tar.gz
+f3e4d406daf7f1399962c43940e4a87de089474d5bcfbf2e6ca516e98bb87cfc  libmatroska-1.7.2.tar.xz  http://downloads.videolan.org/pub/contrib/matroska/libmatroska-1.7.2.tar.xz  https://dl.matroska.org/downloads/libmatroska/libmatroska-1.7.2.tar.xz
+5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061  libogg-1.3.6.tar.xz  http://downloads.videolan.org/pub/contrib/ogg/libogg-1.3.6.tar.xz  https://ftp.osuosl.org/pub/xiph/releases/ogg/libogg-1.3.6.tar.xz
+d5d920a1745e4209287d32e8b96a85127b61b843304813980e11104cd9f15e82  libplacebo-0.2.1.tar.gz  http://downloads.videolan.org/pub/contrib/libplacebo/libplacebo-0.2.1.tar.gz  https://github.com/haasn/libplacebo/archive/v0.2.1.tar.gz
+28eb403f51f0f7405249132cecfe82ea5c0ef97f1b32c5a65828814ae0d34775  libpng-1.6.58.tar.xz  http://downloads.videolan.org/pub/contrib/png/libpng-1.6.58.tar.xz  https://downloads.sourceforge.net/project/libpng/libpng16/1.6.58/libpng-1.6.58.tar.xz
+0a7eb168e2f21353fb6d84da152e4512126f7dc48ccb0be80578c565413444c1  libsamplerate-0.1.9.tar.gz  http://downloads.videolan.org/pub/contrib/samplerate/libsamplerate-0.1.9.tar.gz  http://www.mega-nerd.com/SRC/libsamplerate-0.1.9.tar.gz
+f36da409947aa2b3dcc6af0a8c2e3144bc19db2ed547d64e9171c59c66561c61  libtheora-1.1.1.tar.xz  http://downloads.videolan.org/pub/contrib/theora/libtheora-1.1.1.tar.xz  https://ftp.osuosl.org/pub/xiph/releases/theora/libtheora-1.1.1.tar.xz
+b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b  libvorbis-1.3.7.tar.xz  http://downloads.videolan.org/pub/contrib/vorbis/libvorbis-1.3.7.tar.xz  https://ftp.osuosl.org/pub/xiph/releases/vorbis/libvorbis-1.3.7.tar.xz
+78262a6e7ac170d6528ebfe2efccdf220191a5af6a6cd61ea4a9a9a5042c7a07  libxml2-2.15.3.tar.xz  http://downloads.videolan.org/pub/contrib/libxml2/libxml2-2.15.3.tar.xz  https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.3.tar.xz
+929a7c18ba662b8927aed4de229ad9ae8ab2b4806dd0f30b90113eb1b4e2195a  mpg123-1.33.6.tar.bz2  http://downloads.videolan.org/pub/contrib/mpg123/mpg123-1.33.6.tar.bz2  https://downloads.sourceforge.net/project/mpg123/mpg123/1.33.6/mpg123-1.33.6.tar.bz2
+a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a  openjpeg-2.5.4.tar.gz  http://downloads.videolan.org/pub/contrib/openjpeg/openjpeg-2.5.4.tar.gz  https://github.com/uclouvain/openjpeg/archive/v2.5.4.tar.gz
+6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1  opus-1.6.1.tar.gz  http://downloads.videolan.org/pub/contrib/opus/opus-1.6.1.tar.gz  https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz
+4b44d4f2b38a370a2d98a78329fefc56a0cf93d1c1be70029217baae6628feea  speex-1.2.1.tar.gz  http://downloads.videolan.org/pub/contrib/speex/speex-1.2.1.tar.gz  https://ftp.osuosl.org/pub/xiph/releases/speex/speex-1.2.1.tar.gz
+8c777343e4a6399569c72abc38a95b24db56882c83dbdb6c6424a5f4aeb54d3d  speexdsp-1.2.1.tar.gz  http://downloads.videolan.org/pub/contrib/speexdsp/speexdsp-1.2.1.tar.gz  https://ftp.osuosl.org/pub/xiph/releases/speex/speexdsp-1.2.1.tar.gz
+14fd1b3c466814cb4c40771b7f207b61d2c7a0aa6a5e620ca05c00df27f25afd  utfcpp-3.2.5.tar.gz  http://downloads.videolan.org/pub/contrib/utfcpp/utfcpp-3.2.5.tar.gz  https://github.com/nemtrif/utfcpp/archive/refs/tags/v3.2.5.tar.gz

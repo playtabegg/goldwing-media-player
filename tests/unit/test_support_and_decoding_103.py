@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from PyQt6.QtWidgets import QApplication
 
+from tests.desktop import opens_with
 from wti_player import strings
 from wti_player.engine.fake import FakeEngine, simple_disc
 from wti_player.optical.drives import DriveWatcher, FakeScanner
@@ -127,24 +128,22 @@ class TestTheRealEnginesOption:
 
 class TestWritingToUs:
     def test_the_help_menu_opens_a_mail_to_the_address(self, qt_app, monkeypatch) -> None:
-        from wti_player.ui import main_window as window_module
-
         opened: list[str] = []
-        monkeypatch.setattr(window_module.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
+        answered = opens_with(monkeypatch, lambda url: opened.append(url.toString()) or True)
         window = _window()
         try:
             window.write_to_us()
+            answered(window)
             assert opened == [f"mailto:{strings.SUPPORT_EMAIL}"]
         finally:
             window.close()
 
     def test_with_no_mail_program_the_address_is_said_in_words(self, qt_app, monkeypatch) -> None:
-        from wti_player.ui import main_window as window_module
-
-        monkeypatch.setattr(window_module.QDesktopServices, "openUrl", lambda _url: False)
+        answered = opens_with(monkeypatch, lambda _url: False)
         window = _window()
         try:
             window.write_to_us()
+            answered(window)
             assert window.banner._label.text() == strings.SUPPORT_NO_MAIL
             assert strings.SUPPORT_EMAIL in strings.SUPPORT_NO_MAIL
         finally:

@@ -16,16 +16,23 @@ this path has a bad day, films still play.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QRect, Qt, pyqtSignal
+import sys
+from collections.abc import Callable
+
+from PyQt6.QtCore import QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPainter, QPaintEvent
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
+from .. import repairs, strings
 from ..dvd.navigator import Navigator
 from ..formats.dvd_spu import Subpicture, resolve_palette
 
 #: What a DVD's picture is, and the coordinate space its buttons are in.
 DVD_WIDTH = 720
 DVD_HEIGHT = 480
+
+#: How long a new page waits for its first picture before it is shown without.
+FIRST_PICTURE_MS = 1500
 
 
 class MenuSurface(QWidget):
@@ -49,6 +56,7 @@ class MenuSurface(QWidget):
         self.setMinimumSize(320, 240)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(strings.THE_PICTURE)
         self.setAutoFillBackground(False)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
@@ -67,8 +75,17 @@ class MenuSurface(QWidget):
         # when it arrives: asking a 720x480 picture on every frame costs more
         # than drawing it.
         self._blank = True
+        #: How wide the picture is for its height. ``None`` is by its pixels.
+        self.shape: float | None = None
+        #: The next page's buttons, until there is a picture to draw them on.
+        self._next: dict | None = None
+        self._next_has_come: Callable[[], bool] = lambda: True
+        self._late = QTimer(self)
+        self._late.setSingleShot(True)
+        self._late.setInterval(FIRST_PICTURE_MS)
+        self._late.timeout.connect(self._turn)
 
-        self.frame_ready.connect(self.update, Qt.ConnectionType.QueuedConnection)
+        self.frame_ready.connect(self._picture_came, Qt.ConnectionType.QueuedConnection)
 
     # -- what to draw ------------------------------------------------------
 
@@ -93,8 +110,10 @@ class MenuSurface(QWidget):
         chain_palette: list[int] | None = None,
         highlight_palette: tuple[int, int, int, int] | None = None,
         highlight_alpha: tuple[int, int, int, int] | None = None,
+        shape: float | None = None,
     ) -> None:
         self.navigator = navigator
+        self.shape = shape
         self._subpicture = subpicture
         if chain_palette:
             self._chain_palette = list(chain_palette)[:16] + [0] * max(
@@ -107,7 +126,32 @@ class MenuSurface(QWidget):
         self._button_cache.clear()
         self.update()
 
+    def show_menu_with_its_picture(
+        self, *, has_come: Callable[[], bool] = lambda: True, **presentation
+    ) -> None:
+        """Another page. Its buttons come with its first picture, not before it.
+
+        ``has_come`` says whether that one is there. A picture of the page
+        before can still be on its way here.
+        """
+        self._next, self._next_has_come = presentation, has_come
+        self._late.start()
+
+    def _picture_came(self) -> None:
+        if self._next is not None and self._next_has_come():
+            self._turn()
+        self.update()
+
+    def _turn(self) -> None:
+        self._late.stop()
+        presentation, self._next = self._next, None
+        if presentation is not None:
+            self.show_menu(**presentation)
+
     def clear_menu(self) -> None:
+        self._next = None
+        self._late.stop()
+        self.shape = None
         self.navigator = None
         self._subpicture = None
         # The frame buffer goes too. It is 1.4 MB, it belongs to a menu that
@@ -144,6 +188,12 @@ class MenuSurface(QWidget):
         """Where the picture goes, letterboxed to keep its shape."""
         if not self.video_width or not self.video_height:
             return 0, 0, self.width(), self.height()
+        if self.shape is not None:
+            # A DVD's pixels are not square. The same 720 by 480 of them are a
+            # wide picture on one disc and a narrower one on another.
+            width = min(self.width(), int(self.height() * self.shape))
+            height = min(self.height(), int(width / self.shape))
+            return (self.width() - width) // 2, (self.height() - height) // 2, width, height
         scale = min(self.width() / self.video_width, self.height() / self.video_height)
         width = int(self.video_width * scale)
         height = int(self.video_height * scale)
@@ -166,17 +216,23 @@ class MenuSurface(QWidget):
                 QImage.Format.Format_RGB32,
             )
             try:
-                painter.drawImage(
-                    self.rect()
-                    .adjusted(left, top, -(self.width() - left - width), 0)
-                    .topLeft(),
-                    frame.scaled(
-                        width,
-                        height,
-                        Qt.AspectRatioMode.IgnoreAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    ),
-                )
+                if sys.platform == "darwin":
+                    # Straight to the screen's own pixels: scaling to points
+                    # first would throw half of a Retina screen away.
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    painter.drawImage(QRect(left, top, width, height), frame)
+                else:
+                    painter.drawImage(
+                        self.rect()
+                        .adjusted(left, top, -(self.width() - left - width), 0)
+                        .topLeft(),
+                        frame.scaled(
+                            width,
+                            height,
+                            Qt.AspectRatioMode.IgnoreAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        ),
+                    )
             finally:
                 if held:
                     self._frame_lock.release()
@@ -188,7 +244,7 @@ class MenuSurface(QWidget):
         self, painter: QPainter, left: int, top: int, width: int, height: int
     ) -> None:
         base = self._base_overlay()
-        if base is None:
+        if base is None and not (repairs.ON and self._subpicture is not None):
             return
         picture = self._subpicture
         scale_x = width / self.video_width
@@ -205,7 +261,8 @@ class MenuSurface(QWidget):
                 image,
             )
 
-        place(base, picture.area.x_start, picture.area.y_start)
+        if base is not None:
+            place(base, picture.area.x_start, picture.area.y_start)
         button = self.navigator.selected_button if self.navigator is not None else None
         lit = self._lit_button_overlay(button)
         if lit is not None:
@@ -261,6 +318,19 @@ class MenuSurface(QWidget):
             )
         return self._base_cache
 
+    def _colours_of(
+        self, button
+    ) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None:
+        """What a button is lit in: its palette entries, and how solid they are."""
+        highlight = self.navigator.highlight if self.navigator is not None else None
+        if repairs.ON and highlight is not None and highlight.colour_sets:
+            # Each button says for itself which colors it uses.
+            own = highlight.colours_for(button)
+            return (own.selected_palette, own.selected_alpha) if own is not None else None
+        if self._highlight_palette is None or self._highlight_alpha is None:
+            return None
+        return self._highlight_palette, self._highlight_alpha
+
     def _lit_button_overlay(self, button) -> QImage | None:
         """Only the lit button's rectangle, re-coloured. Cached per button.
 
@@ -268,12 +338,8 @@ class MenuSurface(QWidget):
         feel slow. The disc only ever means for one rectangle to change.
         """
         picture = self._subpicture
-        if (
-            picture is None
-            or button is None
-            or self._highlight_palette is None
-            or self._highlight_alpha is None
-        ):
+        colours = self._colours_of(button)
+        if picture is None or button is None or colours is None:
             return None
         cached = self._button_cache.get(button.number)
         if cached is not None:
@@ -298,9 +364,7 @@ class MenuSurface(QWidget):
             rows,
             left,
             top,
-            resolve_palette(
-                self._chain_palette, self._highlight_palette, self._highlight_alpha
-            ),
+            resolve_palette(self._chain_palette, *colours),
             width,
             height,
         )

@@ -21,6 +21,7 @@ pytest.importorskip("PyQt6.QtWidgets")
 
 from PyQt6.QtWidgets import QApplication
 
+from tests.desktop import opens_with
 from wti_player import strings
 from wti_player.engine.base import PlaybackState
 from wti_player.engine.fake import FakeDisc, FakeEngine, simple_disc
@@ -237,13 +238,11 @@ class TestOpeningThings:
         window.open_path(data_disc)
         page = window.stack.currentWidget()
         opened: list[str] = []
-        monkeypatch.setattr(
-            "wti_player.ui.main_window.QDesktopServices.openUrl",
-            lambda url: opened.append(url.toLocalFile()) or True,
-        )
+        answered = opens_with(monkeypatch, lambda url: opened.append(url.toLocalFile()) or True)
 
         readme = next(path for path in data_disc.rglob("*") if path.is_file())
         window.open_from_browser(readme)
+        answered(window)
 
         assert window.stack.currentWidget() is page
         assert opened and opened[0].endswith(readme.name)

@@ -17,11 +17,32 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Win32 (MS Windows)",
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
 ]
 dependencies = [
-    "PyQt6>=6.7",
-    "python-vlc>=3.0.20",
+    "PyQt6>=6.7; sys_platform != 'darwin' and sys_platform != 'linux'",
+    # On Linux the licences of these two have been read, and they go back to the
+    # glibc of 2018. tools/linux/app/requirements.txt has the same, by their hashes.
+    "PyQt6==6.9.1; sys_platform == 'linux'",
+    "PyQt6-Qt6==6.9.2; sys_platform == 'linux'",
+    # A Mac's Qt decides how old a macOS Goldwing opens on, so it is named to the
+    # number. 6.4 is the last for macOS 10.15 (Catalina), which only Intel Macs
+    # have. It leans on AGL, an old part of macOS that Apple's newest developer
+    # kit is without. 6.9 is the first Qt that does not, and it goes back to
+    # macOS 12 (Monterey), so an Apple silicon Mac gets that one.
+    "PyQt6==6.4.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "PyQt6-Qt6==6.4.3; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "PyQt6==6.9.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "PyQt6-Qt6==6.9.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "python-vlc>=3.0.20; sys_platform != 'darwin'",
+    "python-vlc==3.0.21203; sys_platform == 'darwin'",
+    # The Mac's own: the play keys and Control Center, controllers, and the
+    # mouse over a film. Goldwing plays discs without them.
+    "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
+    "pyobjc-framework-GameController>=10; sys_platform == 'darwin'",
+    "pyobjc-framework-MediaPlayer>=10; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

@@ -18,7 +18,9 @@ from PyQt6.QtWidgets import QApplication
 
 from tests.fixtures.authoring import spu as enc
 from tests.fixtures.authoring import videots as vt
+from wti_player import repairs
 from wti_player.dvd.navigator import Navigator
+from wti_player.engine.base import NavAction
 from wti_player.formats import dvd_nav, dvd_spu
 from wti_player.ui.menu_surface import MenuSurface
 
@@ -146,3 +148,100 @@ class TestTheMouse:
         made = MenuSurface()
         made.resize(1440, 480)  # wider than 3:2, so there are black bars
         assert made._to_disc(5, 240) is None
+
+
+def menu_drawn_by_its_buttons():
+    """What dvdauthor writes: a picture that is clear, and buttons with colors of their own."""
+    rows = [[0] * 720 for _ in range(480)]
+    for top in (180, 260):
+        for y in range(top + 40, top + 50):
+            rows[y][160:560] = [1] * 400
+    picture = dvd_spu.decode(enc.build_subpicture(enc.SpuSpec(0, 0, rows, alpha=(0, 0, 0, 0))))
+    buttons = (
+        vt.ButtonSpec(160, 180, 560, 230, down=2, colour_set=1),
+        vt.ButtonSpec(160, 260, 560, 310, up=1, colour_set=2),
+    )
+    highlight = dvd_nav.parse_nav_sector(
+        vt.build_nav_pack(
+            sector=0, start_pts=0, end_pts=1, vobu_sectors=1, buttons=buttons,
+            # The first set draws in the palette's white, the second in its grey.
+            colour_sets=((0x0010_00F0, 0), (0x0030_00F0, 0)),
+        )
+    ).highlight
+    return picture, Navigator(highlight)
+
+
+class TestAPictureThatIsClearUntilAButtonIsLit:
+    @pytest.fixture
+    def clear(self, qt_app, monkeypatch):
+        monkeypatch.setattr(repairs, "ON", True)
+        picture, navigator = menu_drawn_by_its_buttons()
+        made = MenuSurface()
+        made.resize(720, 480)
+        made.show_menu(navigator, picture, CHAIN_PALETTE)
+        return made
+
+    @staticmethod
+    def line_under(surface, top: int) -> int:
+        return surface.grab().toImage().pixelColor(300, top + 45).red()
+
+    def test_the_lit_one_is_seen_and_the_other_is_not(self, clear) -> None:
+        assert self.line_under(clear, 180) > 200
+        assert self.line_under(clear, 260) < 20
+
+    def test_and_after_moving_the_other_in_a_colour_of_its_own(self, clear) -> None:
+        clear.navigator.press(NavAction.DOWN)
+        assert self.line_under(clear, 180) < 20
+        assert 80 < self.line_under(clear, 260) < 180
+
+    def test_as_it_was(self, clear, monkeypatch) -> None:
+        monkeypatch.setattr(repairs, "ON", False)
+        assert self.line_under(clear, 180) < 20
+
+
+class TestTheShapeOfThePicture:
+    @pytest.mark.parametrize(
+        ("shape", "lines", "wanted"),
+        [
+            (16 / 9, 480, (0, 75, 800, 450)),
+            (16 / 9, 576, (0, 75, 800, 450)),
+            (4 / 3, 576, (0, 0, 800, 600)),
+        ],
+    )
+    def test_it_is_the_discs_and_not_that_of_its_pixels(self, surface, shape, lines, wanted) -> None:
+        surface.resize(800, 600)
+        surface.attach_buffer(memoryview(bytearray(720 * lines * 4)), 720, lines)
+        surface.show_menu(surface.navigator, None, shape=shape)
+        assert surface._video_rect() == wanted
+        # And the pointer is on the button it looks to be on.
+        left, top, width, height = wanted
+        x, y = surface._to_disc(left + width // 2, top + height // 4)
+        assert abs(x - 360) <= 1 and abs(y - lines // 4) <= 1
+
+
+class TestTheNextPage:
+    @pytest.fixture
+    def turning(self, surface):
+        picture, navigator = menu_drawn_by_its_buttons()
+        surface.show_menu_with_its_picture(navigator=navigator, subpicture=picture)
+        return surface, navigator
+
+    def test_its_buttons_wait_for_its_picture(self, turning, qt_app) -> None:
+        surface, navigator = turning
+        assert surface.navigator is not navigator
+        surface.frame_ready.emit()
+        qt_app.processEvents()
+        assert surface.navigator is navigator
+
+    def test_but_not_for_ever(self, turning) -> None:
+        surface, navigator = turning
+        surface._late.timeout.emit()
+        assert surface.navigator is navigator
+
+    def test_a_menu_that_was_taken_down_does_not_come_back(self, turning, qt_app) -> None:
+        surface, _navigator = turning
+        surface.clear_menu()
+        surface.frame_ready.emit()
+        qt_app.processEvents()
+        assert surface.navigator is None
+        assert not surface._late.isActive()
